@@ -244,8 +244,8 @@ class ObsidianSyncService {
     fs.mkdirSync(convDir, { recursive: true });
     fs.mkdirSync(summDir, { recursive: true });
 
-    // 2a. Export Conversations
-    const conversations = db.prepare('SELECT * FROM conversations WHERE is_deleted = 0 ORDER BY created_at DESC').all();
+    // 2a. Export Conversations (opt-in only)
+    const conversations = db.prepare('SELECT * FROM conversations WHERE is_deleted = 0 AND export_to_obsidian = 1 ORDER BY created_at DESC').all();
     const messageStmt = db.prepare('SELECT * FROM messages WHERE conversation_id = ? AND is_deleted = 0 ORDER BY timestamp ASC');
 
     for (const conv of conversations) {
@@ -298,6 +298,11 @@ source: "Personal AI Archive"
       if (shouldWrite) {
         fs.writeFileSync(targetFilePath, mdContent, 'utf8');
         exportedCount++;
+      }
+
+      const convChecksum = documentService.computeChecksum(mdContent);
+      if (conv.obsidian_checksum !== convChecksum) {
+        db.prepare('UPDATE conversations SET obsidian_checksum = ? WHERE id = ?').run(convChecksum, conv.id);
       }
     }
 
@@ -428,8 +433,8 @@ ${s.summary_text}
                 authorType: 'obsidian_sync'
               });
               docsUpdated++;
-            } else {
-              // DB wins: write DB content to disk
+            } else if (doc.export_to_obsidian === 1) {
+              // DB wins: write DB content to disk (only when export is enabled)
               fs.mkdirSync(path.dirname(targetPath), { recursive: true });
               fs.writeFileSync(targetPath, dbContent, 'utf8');
               db.prepare('UPDATE documents SET obsidian_rel_path = ?, obsidian_checksum = ? WHERE id = ?')
@@ -437,8 +442,8 @@ ${s.summary_text}
               docsExported++;
             }
           }
-        } else {
-          // Export new document to disk
+        } else if (doc.export_to_obsidian === 1) {
+          // Export new document to disk (only when export is enabled)
           fs.mkdirSync(path.dirname(targetPath), { recursive: true });
           fs.writeFileSync(targetPath, dbContent, 'utf8');
           db.prepare('UPDATE documents SET obsidian_rel_path = ?, obsidian_checksum = ? WHERE id = ?')

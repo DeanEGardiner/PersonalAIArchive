@@ -129,7 +129,7 @@ class DocumentService {
     return this.getDocument(id);
   }
 
-  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, syncToObsidian = false } = {}) {
+  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian = false } = {}) {
     const existing = this.getDocument(id);
     if (!existing) {
       throw new Error('Document not found');
@@ -142,17 +142,24 @@ class DocumentService {
       ? (typeof aiHighlightsJson === 'string' ? aiHighlightsJson : (aiHighlightsJson ? JSON.stringify(aiHighlightsJson) : null))
       : existing.ai_highlights_json;
     const nextRelPath = obsidianRelPath !== undefined ? obsidianRelPath : existing.obsidian_rel_path;
+    const nextExport = exportToObsidian !== undefined ? (exportToObsidian ? 1 : 0) : (existing.export_to_obsidian ? 1 : 0);
     const wordCount = this.countWords(nextContent);
 
     db.prepare(`
       UPDATE documents
-      SET title = ?, content_md = ?, ai_highlights_json = ?, obsidian_rel_path = ?, word_count = ?, updated_at = ?
+      SET title = ?, content_md = ?, ai_highlights_json = ?, obsidian_rel_path = ?, export_to_obsidian = ?, word_count = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextTitle, nextContent, nextHighlights, nextRelPath, wordCount, now, id);
+    `).run(nextTitle, nextContent, nextHighlights, nextRelPath, nextExport, wordCount, now, id);
 
     const updated = this.getDocument(id);
-    if (syncToObsidian) {
-      this.writeDocumentToVault(updated);
+    const turnedOn = nextExport === 1 && !existing.export_to_obsidian;
+    if ((syncToObsidian || turnedOn) && nextExport === 1) {
+      try {
+        this.writeDocumentToVault(updated);
+      } catch (err) {
+        if (syncToObsidian) throw err;
+        console.warn(`[DocumentService] Vault write-through skipped on export enable: ${err.message}`);
+      }
       return this.getDocument(id);
     }
     return updated;
@@ -311,6 +318,10 @@ class DocumentService {
     const doc = typeof docOrId === 'string' ? this.getDocument(docOrId) : docOrId;
     if (!doc) throw new Error('Document not found');
 
+    if (!doc.export_to_obsidian) {
+      return { synced: false, reason: 'Obsidian export is disabled for this document' };
+    }
+
     const vaultPath = this.getVaultPath();
     if (!this.isValidVaultPath(vaultPath)) {
       return { synced: false, reason: 'Obsidian vault path is not configured or invalid' };
@@ -352,6 +363,9 @@ class DocumentService {
   }
 
   writeVersionToVault(doc, version, customVaultPath = null) {
+    if (!doc?.export_to_obsidian) {
+      return { synced: false, wroteFile: false, reason: 'Obsidian export is disabled for this document' };
+    }
     const vaultPath = customVaultPath || this.getVaultPath();
     if (!this.isValidVaultPath(vaultPath)) {
       return { synced: false, wroteFile: false };
@@ -370,7 +384,7 @@ class DocumentService {
 
   syncDocumentVersionsToVault(docOrId, customVaultPath = null) {
     const doc = typeof docOrId === 'string' ? this.getDocument(docOrId) : docOrId;
-    if (!doc) return { synced: false, versionsExported: 0 };
+    if (!doc || !doc.export_to_obsidian) return { synced: false, versionsExported: 0 };
 
     const vaultPath = customVaultPath || this.getVaultPath();
     if (!this.isValidVaultPath(vaultPath)) {

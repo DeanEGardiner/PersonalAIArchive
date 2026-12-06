@@ -476,6 +476,18 @@ const migrations = [
 
       CREATE INDEX IF NOT EXISTS idx_doc_versions_doc ON document_versions(document_id, version_number DESC);
     `);
+  },
+  // 11. Opt-in Obsidian export flags (default 0) and conversation checksum tracking
+  () => {
+    if (!hasColumn('conversations', 'export_to_obsidian')) {
+      db.exec('ALTER TABLE conversations ADD COLUMN export_to_obsidian INTEGER DEFAULT 0');
+    }
+    if (!hasColumn('conversations', 'obsidian_checksum')) {
+      db.exec('ALTER TABLE conversations ADD COLUMN obsidian_checksum TEXT');
+    }
+    if (!hasColumn('documents', 'export_to_obsidian')) {
+      db.exec('ALTER TABLE documents ADD COLUMN export_to_obsidian INTEGER DEFAULT 0');
+    }
   }
 ];
 

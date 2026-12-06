@@ -9,6 +9,7 @@ import TaskItem from '@tiptap/extension-task-item';
 import { Table, TableRow, TableCell, TableHeader } from '@tiptap/extension-table';
 import { Markdown } from 'tiptap-markdown';
 import { diffWords } from 'diff';
+import { getObsidianExportStatus } from '../utils/obsidianStatus';
 import {
   FileText,
   Plus,
@@ -583,6 +584,19 @@ export default function DocumentWriterView({
     }
   };
 
+  const handleToggleDocumentObsidianExport = async (enabled) => {
+    if (!activeDoc) return;
+    try {
+      const updated = await api.updateDocument(activeDoc.id, {
+        exportToObsidian: enabled ? 1 : 0
+      });
+      setActiveDoc(updated);
+      setDocuments((prev) => prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)));
+    } catch (err) {
+      setSyncMessage({ type: 'error', text: err.message });
+    }
+  };
+
   const handleSyncToObsidian = async () => {
     if (!activeDoc) return;
     setIsSyncing(true);
@@ -593,6 +607,9 @@ export default function DocumentWriterView({
       const res = await api.syncDocumentObsidian(activeDoc.id);
       if (res.synced) {
         setSyncMessage({ type: 'success', text: `Synced to ${res.relPath}` });
+        const refreshed = await api.getDocument(activeDoc.id);
+        setActiveDoc(refreshed);
+        setDocuments((prev) => prev.map((d) => (d.id === refreshed.id ? { ...d, ...refreshed } : d)));
       } else {
         setSyncMessage({ type: 'warn', text: res.reason || 'Obsidian vault not configured' });
       }
@@ -1030,6 +1047,16 @@ export default function DocumentWriterView({
                     <div className="writer-doc-item-info">
                       <div className="writer-doc-item-title">{doc.title || 'Untitled Document'}</div>
                       <div className="writer-doc-item-meta">
+                        {(() => {
+                          const obs = getObsidianExportStatus(doc);
+                          return (
+                            <span
+                              className={`obsidian-dot obsidian-dot-${obs.color}`}
+                              title={obs.title}
+                              aria-label={obs.label}
+                            />
+                          );
+                        })()}
                         <span>{doc.word_count || 0} words</span>
                         <span>•</span>
                         <span>v{doc.version_count || 1}</span>
@@ -1218,11 +1245,27 @@ export default function DocumentWriterView({
                   <span>Word (.docx)</span>
                 </button>
 
+                {(() => {
+                  const obs = getObsidianExportStatus(activeDoc);
+                  return (
+                    <label className={`obsidian-export-toggle obsidian-status-${obs.color}`} title={obs.title}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activeDoc.export_to_obsidian)}
+                        onChange={(e) => handleToggleDocumentObsidianExport(e.target.checked)}
+                      />
+                      <span className={`obsidian-dot obsidian-dot-${obs.color}`} />
+                      <span className="obsidian-export-label">Export</span>
+                      <span className="obsidian-status-tag">{obs.label}</span>
+                    </label>
+                  );
+                })()}
+
                 <button
                   className="writer-action-btn primary"
                   onClick={handleSyncToObsidian}
-                  disabled={isSyncing}
-                  title="Write Markdown file to Obsidian Vault"
+                  disabled={isSyncing || !activeDoc.export_to_obsidian}
+                  title={activeDoc.export_to_obsidian ? 'Write Markdown file to Obsidian Vault' : 'Enable Export to Obsidian first'}
                 >
                   <RefreshCw size={15} className={isSyncing ? 'spin' : ''} />
                   <span>{isSyncing ? 'Syncing...' : 'Sync Obsidian'}</span>

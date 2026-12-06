@@ -100,17 +100,122 @@ class ProviderRouter {
       }
     } catch (_) {}
 
+    try {
+      const psRes = await fetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(1500) });
+      if (psRes.ok) {
+        const psData = await psRes.json();
+        const loadedChat = (psData.models || [])
+          .map(m => m.name || m.model)
+          .find(n => this.isChatModelName(n));
+        if (loadedChat) {
+          status.ollama.available = true;
+          status.ollama.loadedModel = loadedChat;
+          status.ollama.models = [loadedChat, ...status.ollama.models.filter(m => m !== loadedChat)];
+        }
+      }
+    } catch (_) {}
+    if (!status.ollama.loadedModel && status.ollama.models.length > 0) {
+      status.ollama.loadedModel = status.ollama.models.find(m => this.isChatModelName(m)) || status.ollama.models[0];
+    }
+
     // Probe LM Studio
+    const lmRootUrl = lmStudioUrl.replace(/\/v1$/, '');
+    try {
+      const v0Res = await fetch(`${lmRootUrl}/api/v0/models`, { signal: AbortSignal.timeout(1500) });
+      if (v0Res.ok) {
+        const v0Data = await v0Res.json();
+        const loadedChat = (v0Data.data || []).find(
+          m => m.state === 'loaded' && m.type !== 'embeddings' && this.isChatModelName(m.id)
+        );
+        if (loadedChat?.id) {
+          status.lmstudio.available = true;
+          status.lmstudio.loadedModel = loadedChat.id;
+        }
+      }
+    } catch (_) {}
+
     try {
       const res = await fetch(`${lmStudioUrl}/models`, { signal: AbortSignal.timeout(1500) });
       if (res.ok) {
         const data = await res.json();
         status.lmstudio.available = true;
-        status.lmstudio.models = (data.data || []).map(m => m.id);
+        const listed = (data.data || []).map(m => m.id);
+        const lmLoaded = status.lmstudio.loadedModel;
+        status.lmstudio.models = lmLoaded
+          ? [lmLoaded, ...listed.filter(m => m !== lmLoaded)]
+          : listed;
       }
     } catch (_) {}
+    if (!status.lmstudio.loadedModel && status.lmstudio.models.length > 0) {
+      status.lmstudio.loadedModel = status.lmstudio.models.find(m => this.isChatModelName(m)) || status.lmstudio.models[0];
+    }
 
     return status;
+  }
+
+  isChatModelName(name) {
+    if (!name || typeof name !== 'string') return false;
+    const lower = name.toLowerCase();
+    return !lower.includes('embed') && !lower.includes('bge-') && !lower.includes('e5-');
+  }
+
+  /**
+   * Resolves the currently loaded model in Ollama (/api/ps -> /api/tags)
+   * or LM Studio (/api/v0/models state==='loaded' -> /v1/models).
+   */
+  async getLoadedModel(provider) {
+    if (provider === 'ollama') {
+      const ollamaUrl = config.getOllamaUrl();
+      try {
+        const psRes = await fetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(1500) });
+        if (psRes.ok) {
+          const psData = await psRes.json();
+          const loaded = (psData.models || [])
+            .map(m => m.name || m.model)
+            .find(n => this.isChatModelName(n));
+          if (loaded) return loaded;
+        }
+      } catch (_) {}
+      try {
+        const tagsRes = await fetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(1500) });
+        if (tagsRes.ok) {
+          const tagsData = await tagsRes.json();
+          const firstChat = (tagsData.models || [])
+            .map(m => m.name)
+            .find(n => this.isChatModelName(n));
+          if (firstChat) return firstChat;
+        }
+      } catch (_) {}
+      return config.DEFAULT_MODELS.ollama;
+    }
+
+    if (provider === 'lmstudio') {
+      const lmStudioUrl = config.getLMStudioUrl();
+      const lmRootUrl = lmStudioUrl.replace(/\/v1$/, '');
+      try {
+        const v0Res = await fetch(`${lmRootUrl}/api/v0/models`, { signal: AbortSignal.timeout(1500) });
+        if (v0Res.ok) {
+          const v0Data = await v0Res.json();
+          const loaded = (v0Data.data || []).find(
+            m => m.state === 'loaded' && m.type !== 'embeddings' && this.isChatModelName(m.id)
+          );
+          if (loaded?.id) return loaded.id;
+        }
+      } catch (_) {}
+      try {
+        const modelsRes = await fetch(`${lmStudioUrl}/models`, { signal: AbortSignal.timeout(1500) });
+        if (modelsRes.ok) {
+          const modelsData = await modelsRes.json();
+          const firstChat = (modelsData.data || [])
+            .map(m => m.id)
+            .find(id => this.isChatModelName(id));
+          if (firstChat) return firstChat;
+        }
+      } catch (_) {}
+      return config.DEFAULT_MODELS.lmstudio;
+    }
+
+    return config.resolveModel(provider);
   }
 
   async streamChat({ provider, model, messages, systemPrompt, apiKey, abortSignal, onChunk = () => {}, jsonMode = false }) {
@@ -119,9 +224,11 @@ class ProviderRouter {
     } else if (provider === 'openai') {
       return this.streamOpenAI({ model: config.resolveModel('openai', model), messages, systemPrompt, apiKey, onChunk, abortSignal, jsonMode });
     } else if (provider === 'ollama') {
-      return this.streamOllama({ model: config.resolveModel('ollama', model), messages, systemPrompt, onChunk, abortSignal, jsonMode });
+      const loadedModel = await this.getLoadedModel('ollama');
+      return this.streamOllama({ model: loadedModel || config.resolveModel('ollama', model), messages, systemPrompt, onChunk, abortSignal, jsonMode });
     } else if (provider === 'lmstudio') {
-      return this.streamLMStudio({ model: config.resolveModel('lmstudio', model), messages, systemPrompt, onChunk, abortSignal, jsonMode });
+      const loadedModel = await this.getLoadedModel('lmstudio');
+      return this.streamLMStudio({ model: loadedModel || config.resolveModel('lmstudio', model), messages, systemPrompt, onChunk, abortSignal, jsonMode });
     } else {
       throw new Error(`Unsupported provider: ${provider}`);
     }
@@ -194,7 +301,7 @@ class ProviderRouter {
     return fullText;
   }
 
-  async streamOllama({ model, messages, systemPrompt, onChunk, abortSignal, jsonMode }) {
+  async streamOllama({ model, messages, systemPrompt, onChunk, onModelDetected, abortSignal, jsonMode }) {
     const baseUrl = config.getOllamaUrl();
     const apiMessages = [];
     if (systemPrompt) {
@@ -243,6 +350,7 @@ class ProviderRouter {
         if (!line.trim()) continue;
         try {
           const json = JSON.parse(line);
+          if (json.model && onModelDetected) onModelDetected(json.model);
           const text = json.message?.content || '';
           if (text) {
             fullText += text;
@@ -254,7 +362,7 @@ class ProviderRouter {
     return fullText;
   }
 
-  async streamLMStudio({ model, messages, systemPrompt, onChunk, abortSignal, jsonMode }) {
+  async streamLMStudio({ model, messages, systemPrompt, onChunk, onModelDetected, abortSignal, jsonMode }) {
     const lmUrl = config.getLMStudioUrl();
     const openai = new OpenAI({
       baseURL: lmUrl,
@@ -303,6 +411,7 @@ class ProviderRouter {
     let reasoningText = '';
     for await (const chunk of stream) {
       if (abortSignal && abortSignal.aborted) break;
+      if (chunk.model && onModelDetected) onModelDetected(chunk.model);
       const delta = chunk.choices[0]?.delta;
       const text = delta?.content || '';
       const reasoning = delta?.reasoning_content || delta?.reasoning || '';
@@ -326,6 +435,10 @@ class ProviderRouter {
   ensureGeminiModel(m) {
     if (typeof m === 'string' && m.startsWith('gemini-')) {
       return m;
+    }
+    const configured = config.getSetting('google_search_model');
+    if (configured && configured.startsWith('gemini-')) {
+      return configured;
     }
     return config.DEFAULT_MODELS.gemini;
   }
@@ -361,13 +474,27 @@ class ProviderRouter {
       timeZoneName: 'short'
     });
 
-    // Build multi-turn context with timestamps
+    // Build multi-turn context with timestamps & response latency
     let historySection = '';
     if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
       historySection = `### Recent Conversation History:\n` + conversationHistory.map(m => {
         const snippet = m.content.length > 1000 ? m.content.slice(0, 1000) + '... [truncated]' : m.content;
-        const ts = m.timestamp ? ` [${m.timestamp}]` : '';
-        return `${m.role === 'user' ? 'User' : 'Assistant'}${ts}: ${snippet}`;
+        const metaParts = [];
+        if (m.timestamp) metaParts.push(m.timestamp);
+        if (m.role !== 'user' && (m.provider || m.model)) {
+          metaParts.push(`${m.provider || 'ai'}${m.model ? `/${m.model}` : ''}`);
+        }
+        if (m.role !== 'user' && m.metadata_json) {
+          try {
+            const parsedMeta = typeof m.metadata_json === 'string' ? JSON.parse(m.metadata_json) : m.metadata_json;
+            if (typeof parsedMeta?.latency_ms === 'number') {
+              const sec = (parsedMeta.latency_ms / 1000).toFixed(1);
+              metaParts.push(`response_time: ${sec}s (${parsedMeta.latency_ms}ms)`);
+            }
+          } catch (_) {}
+        }
+        const metaStr = metaParts.length > 0 ? ` [${metaParts.join(' | ')}]` : '';
+        return `${m.role === 'user' ? 'User' : 'Assistant'}${metaStr}: ${snippet}`;
       }).join('\n\n') + '\n\n';
     }
 
@@ -394,10 +521,10 @@ ${userPost}
 
     // Local Ollama
     if (provider === 'ollama') {
-      const baseUrl = config.getOllamaUrl();
       const messages = [
         { role: 'user', content: userPromptContent }
       ];
+      let actualModel = targetModel;
 
       // Streaming with abort support
       const resultText = await this.streamOllama({
@@ -405,13 +532,14 @@ ${userPost}
         messages,
         systemPrompt,
         onChunk,
+        onModelDetected: (m) => { if (m) actualModel = m; },
         abortSignal
       });
 
       return {
         text: resultText || 'No response generated by local Ollama model.',
         provider: 'ollama',
-        model: targetModel
+        model: actualModel
       };
     }
 
@@ -420,19 +548,21 @@ ${userPost}
       const messages = [
         { role: 'user', content: userPromptContent }
       ];
+      let actualModel = targetModel;
 
       const resultText = await this.streamLMStudio({
         model: targetModel,
         messages,
         systemPrompt,
         onChunk,
+        onModelDetected: (m) => { if (m) actualModel = m; },
         abortSignal
       });
 
       return {
         text: resultText || 'No response generated by local LM Studio model.',
         provider: 'lmstudio',
-        model: targetModel
+        model: actualModel
       };
     }
 

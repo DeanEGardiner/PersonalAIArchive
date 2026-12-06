@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   MessageSquarePlus, 
   Settings, 
@@ -7,8 +7,10 @@ import {
   Circle,
   BookOpen,
   Network,
-  FileEdit
+  FileEdit,
+  Pencil
 } from 'lucide-react';
+import { getObsidianExportStatus } from '../utils/obsidianStatus';
 
 export default function Sidebar({
   currentView,
@@ -18,10 +20,21 @@ export default function Sidebar({
   onSelectConversation,
   onNewConversation,
   onDeleteConversation,
+  onRenameConversation,
   providerHealth,
   onOpenSettings
 }) {
   const isCollapsed = currentView === 'writer' || currentView === 'mindmap';
+  const [editingConvId, setEditingConvId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState('');
+
+  const commitRename = (convId) => {
+    const clean = editingTitle.trim();
+    if (clean && onRenameConversation) {
+      onRenameConversation(convId, clean);
+    }
+    setEditingConvId(null);
+  };
 
   return (
     <aside className={`sidebar ${isCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -123,8 +136,48 @@ export default function Sidebar({
               }}
             >
               <div className="conv-info">
-                <div className="conv-title">{conv.title || 'Untitled Conversation'}</div>
+                {editingConvId === conv.id ? (
+                  <input
+                    type="text"
+                    className="conv-rename-input"
+                    value={editingTitle}
+                    onChange={(e) => setEditingTitle(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onBlur={() => commitRename(conv.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitRename(conv.id);
+                      } else if (e.key === 'Escape') {
+                        setEditingConvId(null);
+                      }
+                    }}
+                    autoFocus
+                  />
+                ) : (
+                  <div
+                    className="conv-title"
+                    onDoubleClick={(e) => {
+                      if (!onRenameConversation) return;
+                      e.stopPropagation();
+                      setEditingConvId(conv.id);
+                      setEditingTitle(conv.title || '');
+                    }}
+                  >
+                    {conv.title || 'Untitled Conversation'}
+                  </div>
+                )}
                 <div className="conv-meta">
+                  {(() => {
+                    const obs = getObsidianExportStatus(conv);
+                    return (
+                      <span
+                        className={`obsidian-dot obsidian-dot-${obs.color}`}
+                        title={obs.title}
+                        aria-label={obs.label}
+                      />
+                    );
+                  })()}
                   <span style={{ textTransform: 'capitalize', color: 'var(--text-secondary)' }}>
                     {conv.default_provider || conv.provider || 'AI'}
                   </span>
@@ -140,6 +193,19 @@ export default function Sidebar({
                   <span>{new Date(conv.updated_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</span>
                 </div>
               </div>
+              {onRenameConversation && (
+                <button
+                  className="conv-delete-btn"
+                  title="Rename thread"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingConvId(conv.id);
+                    setEditingTitle(conv.title || '');
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+              )}
               <button 
                 className="conv-delete-btn"
                 title="Delete thread"

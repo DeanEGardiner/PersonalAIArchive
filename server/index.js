@@ -158,7 +158,7 @@ app.delete('/api/conversations/:id', (req, res) => {
 
 app.patch('/api/conversations/:id', (req, res) => {
   const { id } = req.params;
-  const { title, provider, model } = req.body || {};
+  const { title, provider, model, export_to_obsidian, exportToObsidian } = req.body || {};
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND is_deleted = 0').get(id);
   if (!conv) {
     return res.status(404).json({ error: 'Conversation not found' });
@@ -166,8 +166,10 @@ app.patch('/api/conversations/:id', (req, res) => {
 
   const existingMsgCount = db.prepare('SELECT COUNT(*) as count FROM messages WHERE conversation_id = ? AND is_deleted = 0').get(id)?.count || 0;
 
-  // Once a conversation has messages, its model and provider are strictly locked to preserve thread integrity
-  if (existingMsgCount > 0 && ((provider !== undefined && provider !== conv.default_provider) || (model !== undefined && model !== conv.default_model))) {
+  // Once a conversation has messages, its provider is strictly locked (and model for cloud providers)
+  const providerChanged = provider !== undefined && provider !== conv.default_provider;
+  const modelChanged = model !== undefined && model !== conv.default_model;
+  if (existingMsgCount > 0 && (providerChanged || (modelChanged && !config.isLocalProvider(conv.default_provider)))) {
     return res.status(409).json({ error: 'Conversation model is locked once messages have been posted.' });
   }
 
@@ -175,18 +177,22 @@ app.patch('/api/conversations/:id', (req, res) => {
   const newTitle = title !== undefined ? title : conv.title;
   const newProvider = provider !== undefined ? provider : conv.default_provider;
   const newModel = model !== undefined ? model : conv.default_model;
+  const rawExport = export_to_obsidian !== undefined ? export_to_obsidian : exportToObsidian;
+  const newExport = rawExport !== undefined ? (rawExport ? 1 : 0) : (conv.export_to_obsidian ? 1 : 0);
 
   db.prepare(`
     UPDATE conversations 
-    SET title = ?, default_provider = ?, default_model = ?, updated_at = ?
+    SET title = ?, default_provider = ?, default_model = ?, export_to_obsidian = ?, updated_at = ?
     WHERE id = ?
-  `).run(newTitle, newProvider, newModel, now, id);
+  `).run(newTitle, newProvider, newModel, newExport, now, id);
 
   res.json({
     id,
     title: newTitle,
     default_provider: newProvider,
     default_model: newModel,
+    export_to_obsidian: newExport,
+    obsidian_checksum: conv.obsidian_checksum || null,
     updated_at: now
   });
 });
@@ -241,6 +247,7 @@ app.get('/api/conversations/:id', (req, res) => {
 // - Modes: 'standard' | 'ai_analysis' (with multi-turn context) | 'google_search'
 // -------------------------------------------------------------
 app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
+  const requestStartMs = Date.now();
   let { id: convId } = req.params;
   const { 
     conversationId,
@@ -295,6 +302,14 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
       targetProvider = anchor?.provider || config.DEFAULT_PROVIDER;
       targetModel = config.resolveModel(targetProvider, anchor?.model);
       db.prepare('UPDATE conversations SET default_provider = ?, default_model = ? WHERE id = ?').run(targetProvider, targetModel, convId);
+    }
+  }
+
+  // Local providers (Ollama / LM Studio) always use whichever model is currently loaded
+  if (config.isLocalProvider(targetProvider)) {
+    const loadedModel = await providerRouter.getLoadedModel(targetProvider);
+    if (loadedModel) {
+      targetModel = loadedModel;
     }
   }
 
@@ -390,9 +405,9 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
     postImages.push(attachment);
   }
 
-  // Multi-turn conversation history for context continuity (with timestamps)
+  // Multi-turn conversation history for context continuity (with timestamps & latency)
   const conversationHistory = db.prepare(`
-    SELECT role, content, timestamp FROM messages
+    SELECT role, content, timestamp, metadata_json, provider, model FROM messages
     WHERE conversation_id = ? AND id != ? AND is_deleted = 0
     ORDER BY timestamp DESC
     LIMIT ?
@@ -464,12 +479,18 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
       const actualProvider = finalResult.provider || targetProvider;
       const actualModel = finalResult.model || targetModel;
 
+      if (config.isLocalProvider(actualProvider) && actualModel) {
+        db.prepare('UPDATE conversations SET default_model = ? WHERE id = ?').run(actualModel, convId);
+      }
+
       const aiMsgId = uuidv4();
       const aiTime = new Date().toISOString();
+      const latencyMs = Date.now() - requestStartMs;
+      const metadataJson = JSON.stringify({ latency_ms: latencyMs });
       db.prepare(`
-        INSERT INTO messages (id, conversation_id, role, post_type, content, status, provider, model, timestamp, updated_at)
-        VALUES (?, ?, 'assistant', ?, ?, 'completed', ?, ?, ?, ?)
-      `).run(aiMsgId, convId, mode, aiText, actualProvider, actualModel, aiTime, aiTime);
+        INSERT INTO messages (id, conversation_id, role, post_type, content, status, provider, model, metadata_json, timestamp, updated_at)
+        VALUES (?, ?, 'assistant', ?, ?, 'completed', ?, ?, ?, ?, ?)
+      `).run(aiMsgId, convId, mode, aiText, actualProvider, actualModel, metadataJson, aiTime, aiTime);
 
       embeddingService.queueMessage(aiMsgId, aiText);
 
@@ -482,6 +503,8 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
         status: 'completed',
         provider: actualProvider,
         model: actualModel,
+        metadata_json: metadataJson,
+        latency_ms: latencyMs,
         timestamp: aiTime,
         attachments: []
       };
@@ -547,12 +570,18 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
     const actualProvider = finalResult.provider || targetProvider;
     const actualModel = finalResult.model || targetModel;
 
+    if (config.isLocalProvider(actualProvider) && actualModel) {
+      db.prepare('UPDATE conversations SET default_model = ? WHERE id = ?').run(actualModel, convId);
+    }
+
     const aiMsgId = uuidv4();
     const aiTime = new Date().toISOString();
+    const latencyMs = Date.now() - requestStartMs;
+    const metadataJson = JSON.stringify({ latency_ms: latencyMs });
     db.prepare(`
-      INSERT INTO messages (id, conversation_id, role, post_type, content, status, provider, model, timestamp, updated_at)
-      VALUES (?, ?, 'assistant', ?, ?, 'completed', ?, ?, ?, ?)
-    `).run(aiMsgId, convId, mode, aiText, actualProvider, actualModel, aiTime, aiTime);
+      INSERT INTO messages (id, conversation_id, role, post_type, content, status, provider, model, metadata_json, timestamp, updated_at)
+      VALUES (?, ?, 'assistant', ?, ?, 'completed', ?, ?, ?, ?, ?)
+    `).run(aiMsgId, convId, mode, aiText, actualProvider, actualModel, metadataJson, aiTime, aiTime);
 
     embeddingService.queueMessage(aiMsgId, aiText);
 
@@ -565,6 +594,8 @@ app.post(['/api/conversations/:id/posts', '/api/posts'], async (req, res) => {
       status: 'completed',
       provider: actualProvider,
       model: actualModel,
+      metadata_json: metadataJson,
+      latency_ms: latencyMs,
       timestamp: aiTime,
       attachments: []
     };
@@ -641,6 +672,22 @@ app.post('/api/conversations/:id/messages', (req, res) => {
     model: targetModel,
     timestamp: now
   });
+});
+
+// Soft-delete an individual message (query or response) from a conversation
+app.delete('/api/conversations/:id/messages/:messageId', (req, res) => {
+  const { id, messageId } = req.params;
+  const now = new Date().toISOString();
+  const result = db.prepare(`
+    UPDATE messages
+    SET is_deleted = 1, updated_at = ?
+    WHERE id = ? AND conversation_id = ? AND is_deleted = 0
+  `).run(now, messageId, id);
+
+  if (result.changes === 0) {
+    return res.status(404).json({ error: 'Message not found' });
+  }
+  res.json({ success: true, id: messageId });
 });
 
 // -------------------------------------------------------------
@@ -1436,12 +1483,14 @@ app.get('/api/documents/:id', (req, res) => {
 
 app.patch('/api/documents/:id', (req, res) => {
   try {
-    const { title, contentMd, aiHighlightsJson, obsidianRelPath, syncToObsidian = false } = req.body || {};
+    const { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, export_to_obsidian, syncToObsidian = false } = req.body || {};
+    const resolvedExport = exportToObsidian !== undefined ? exportToObsidian : export_to_obsidian;
     const updated = documentService.updateDocument(req.params.id, {
       title,
       contentMd,
       aiHighlightsJson,
       obsidianRelPath,
+      exportToObsidian: resolvedExport,
       syncToObsidian
     });
     res.json(updated);

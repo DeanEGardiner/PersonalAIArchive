@@ -5,7 +5,6 @@ import {
   Sparkles, 
   Cpu, 
   Clock, 
-  Lock,
   Globe,
   Paperclip,
   X,
@@ -17,8 +16,12 @@ import {
   FileText,
   Search,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Pencil,
+  Trash2,
+  Timer
 } from 'lucide-react';
+import { getObsidianExportStatus } from '../utils/obsidianStatus';
 import { api } from '../api';
 import FormattedText from './FormattedText';
 
@@ -42,6 +45,10 @@ export default function ChatView({
   onSendToWriter,
   onOpenArchive,
   onOpenDigest,
+  onRenameConversation,
+  onToggleObsidianExport,
+  onDeleteMessage,
+  requestStartTime = null,
   isActive = true
 }) {
   const [inputText, setInputText] = useState('');
@@ -56,8 +63,40 @@ export default function ChatView({
   const [findQuery, setFindQuery] = useState('');
   const [findMatchIndex, setFindMatchIndex] = useState(0);
   const [findMatchCount, setFindMatchCount] = useState(0);
+  const [isRenamingTitle, setIsRenamingTitle] = useState(false);
+  const [renameTitleDraft, setRenameTitleDraft] = useState('');
+  const [elapsedMs, setElapsedMs] = useState(0);
   const findInputRef = useRef(null);
   const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    if ((!isSubmitting && !isStreaming) || !requestStartTime) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Date.now() - requestStartTime);
+    const interval = setInterval(() => {
+      setElapsedMs(Date.now() - requestStartTime);
+    }, 100);
+    return () => clearInterval(interval);
+  }, [isSubmitting, isStreaming, requestStartTime]);
+
+  const formatLatency = (ms) => {
+    if (typeof ms !== 'number' || ms < 0) return null;
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  };
+
+  const getMessageLatencyMs = (m) => {
+    if (typeof m?.latency_ms === 'number') return m.latency_ms;
+    if (m?.metadata_json) {
+      try {
+        const parsed = typeof m.metadata_json === 'string' ? JSON.parse(m.metadata_json) : m.metadata_json;
+        if (typeof parsed?.latency_ms === 'number') return parsed.latency_ms;
+      } catch (_) {}
+    }
+    return null;
+  };
   const messagesContainerRef = useRef(null);
   const scrollPositionsRef = useRef(new Map());
   const prevConvIdRef = useRef(null);
@@ -180,6 +219,22 @@ export default function ChatView({
     }
   };
 
+  // Reset search bar and composer draft when switching to a different conversation
+  useEffect(() => {
+    setIsRenamingTitle(false);
+    setShowFindBar(false);
+    setFindQuery('');
+    setFindMatchIndex(0);
+    setFindMatchCount(0);
+    setAttachedImage(null);
+    if (!externalInputText) {
+      setInputText('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+    }
+  }, [conversation?.id]);
+
   // Sync external input (e.g. from Obsidian note insertion)
   useEffect(() => {
     if (externalInputText) {
@@ -291,9 +346,47 @@ export default function ChatView({
       <div className="chat-header">
         <div className="header-left-group">
           {conversation?.title && (
-            <div className="chat-active-thread-title" title={conversation.title}>
-              {conversation.title}
-            </div>
+            isRenamingTitle ? (
+              <input
+                type="text"
+                className="chat-title-rename-input"
+                value={renameTitleDraft}
+                onChange={(e) => setRenameTitleDraft(e.target.value)}
+                onBlur={() => {
+                  const clean = renameTitleDraft.trim();
+                  if (clean && clean !== conversation.title && onRenameConversation) {
+                    onRenameConversation(clean);
+                  }
+                  setIsRenamingTitle(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const clean = renameTitleDraft.trim();
+                    if (clean && clean !== conversation.title && onRenameConversation) {
+                      onRenameConversation(clean);
+                    }
+                    setIsRenamingTitle(false);
+                  } else if (e.key === 'Escape') {
+                    setIsRenamingTitle(false);
+                  }
+                }}
+                autoFocus
+              />
+            ) : (
+              <div
+                className="chat-active-thread-title chat-title-editable"
+                title={onRenameConversation ? `${conversation.title} (click to rename)` : conversation.title}
+                onClick={() => {
+                  if (!onRenameConversation) return;
+                  setRenameTitleDraft(conversation.title || '');
+                  setIsRenamingTitle(true);
+                }}
+              >
+                <span>{conversation.title}</span>
+                {onRenameConversation && <Pencil size={12} className="chat-title-edit-icon" />}
+              </div>
+            )
           )}
           <div className="model-selector-bar">
             {/* Provider selector */}
@@ -304,10 +397,13 @@ export default function ChatView({
               title={isModelLocked ? `Provider is locked to ${selectedProvider} for this conversation` : "Select AI Provider"}
               onChange={(e) => {
                 const newProv = e.target.value;
+                const isLocal = newProv === 'ollama' || newProv === 'lmstudio';
                 const models = (providerHealth?.[newProv]?.models?.length > 0) 
                   ? providerHealth[newProv].models 
                   : (defaultProviderModels[newProv] || []);
-                const newModel = models.length > 0 ? models[0] : '';
+                const newModel = (isLocal && providerHealth?.[newProv]?.loadedModel)
+                  ? providerHealth[newProv].loadedModel
+                  : (models.length > 0 ? models[0] : '');
                 if (onModelChange) {
                   onModelChange(newProv, newModel);
                 } else {
@@ -322,48 +418,30 @@ export default function ChatView({
               <option value="lmstudio">LM Studio (Local)</option>
             </select>
 
-            {/* Model selector */}
-            <select 
-              className="model-select"
-              value={selectedModel}
-              disabled={isModelLocked}
-              title={isModelLocked ? `Model is locked to ${selectedModel} for this conversation` : "Select Model"}
-              onChange={(e) => {
-                const newModel = e.target.value;
-                if (onModelChange) {
-                  onModelChange(selectedProvider, newModel);
-                } else {
-                  setSelectedModel(newModel);
-                }
-              }}
-            >
-              {availableModels.length > 0 ? (
-                availableModels.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))
-              ) : (
-                <option value={selectedModel}>{selectedModel || 'Default Model'}</option>
-              )}
-            </select>
-
-            {isModelLocked && (
-              <span 
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  fontSize: '11px',
-                  color: 'var(--text-muted)',
-                  padding: '4px 8px',
-                  borderRadius: '6px',
-                  background: 'rgba(255, 255, 255, 0.04)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)'
+            {/* Model selector (cloud providers only; Ollama & LM Studio auto-use their currently loaded model) */}
+            {selectedProvider !== 'ollama' && selectedProvider !== 'lmstudio' && (
+              <select 
+                className="model-select"
+                value={selectedModel}
+                disabled={isModelLocked}
+                title={isModelLocked ? `Model is locked to ${selectedModel} for this conversation` : "Select Model"}
+                onChange={(e) => {
+                  const newModel = e.target.value;
+                  if (onModelChange) {
+                    onModelChange(selectedProvider, newModel);
+                  } else {
+                    setSelectedModel(newModel);
+                  }
                 }}
-                title={`Model is locked to ${selectedProvider} (${selectedModel}) for this conversation to maintain context consistency`}
               >
-                <Lock size={11} />
-                <span>Locked</span>
-              </span>
+                {availableModels.length > 0 ? (
+                  availableModels.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))
+                ) : (
+                  <option value={selectedModel}>{selectedModel || 'Default Model'}</option>
+                )}
+              </select>
             )}
           </div>
         </div>
@@ -385,6 +463,23 @@ export default function ChatView({
             <Search size={15} />
             <span>Find</span>
           </button>
+          {onToggleObsidianExport && (
+            (() => {
+              const obs = getObsidianExportStatus(conversation);
+              return (
+                <label className={`obsidian-export-toggle obsidian-status-${obs.color}`} title={obs.title}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(conversation?.export_to_obsidian)}
+                    onChange={(e) => onToggleObsidianExport(e.target.checked)}
+                  />
+                  <span className={`obsidian-dot obsidian-dot-${obs.color}`} />
+                  <span className="obsidian-export-label">Obsidian</span>
+                  <span className="obsidian-status-tag">{obs.label}</span>
+                </label>
+              );
+            })()
+          )}
           {onOpenDigest && (
             <button
               type="button"
@@ -539,7 +634,13 @@ export default function ChatView({
                           {m.provider ? m.provider.toUpperCase() : 'AI'}
                         </span>
                       )}
-                      <span className="badge-model">
+                      <span
+                        className="badge-model"
+                        title={`Generated by ${m.provider || selectedProvider}${m.model ? ` (${m.model})` : ''}`}
+                      >
+                        {(isAIAnalysis && (m.provider === 'ollama' || m.provider === 'lmstudio'))
+                          ? `${m.provider === 'lmstudio' ? 'LM Studio' : 'Ollama'} · `
+                          : ''}
                         {m.model || (isGoogleSearch ? 'Gemini Grounded' : selectedModel)}
                       </span>
                     </div>
@@ -551,6 +652,16 @@ export default function ChatView({
                       {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   )}
+                  {m.role === 'assistant' && (() => {
+                    const latMs = getMessageLatencyMs(m);
+                    const formatted = latMs !== null ? formatLatency(latMs) : null;
+                    return formatted ? (
+                      <span className="message-latency-badge" title={`Response latency: ${latMs}ms`}>
+                        <Timer size={10} />
+                        <span>{formatted}</span>
+                      </span>
+                    ) : null;
+                  })()}
                   {m.status === 'interrupted' && (
                     <span style={{ color: 'var(--warning)', fontWeight: 600, fontSize: '10px' }}>(Interrupted)</span>
                   )}
@@ -569,6 +680,20 @@ export default function ChatView({
                     >
                       <FileEdit size={11} />
                       <span>Writer</span>
+                    </button>
+                  )}
+                  {onDeleteMessage && m.id && !String(m.id).startsWith('temp-') && (
+                    <button
+                      type="button"
+                      className="btn-delete-message"
+                      title="Delete this message"
+                      onClick={() => {
+                        if (window.confirm('Delete this message from the conversation?')) {
+                          onDeleteMessage(m.id);
+                        }
+                      }}
+                    >
+                      <Trash2 size={11} />
                     </button>
                   )}
                 </div>
@@ -660,7 +785,9 @@ export default function ChatView({
                   {selectedModel}
                 </span>
               </div>
-              <span className="badge-streaming">• Streaming live...</span>
+              <span className="badge-streaming">
+                • Streaming live...{requestStartTime ? ` · ${formatLatency(elapsedMs)}` : ''}
+              </span>
             </div>
             <div className="message-bubble assistant">
               <FormattedText text={streamingText} onSummarizeUrl={onSummarizeUrl} />
@@ -700,12 +827,20 @@ export default function ChatView({
                 {postMode === 'google_search' ? <Globe size={16} className="spin-icon" /> : <Sparkles size={16} className="spin-icon" />}
               </div>
               <div>
-                <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#fff' }}>
-                  {postMode === 'google_search'
-                    ? 'Querying Google Cloud Search AI...'
-                    : postMode === 'ai_analysis'
-                    ? 'Synthesizing Personal Archive with AI...'
-                    : 'Posting to personal archive...'}
+                <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>
+                    {postMode === 'google_search'
+                      ? 'Querying Google Cloud Search AI...'
+                      : postMode === 'ai_analysis'
+                      ? 'Synthesizing Personal Archive with AI...'
+                      : 'Posting to personal archive...'}
+                  </span>
+                  {requestStartTime && (
+                    <span className="message-latency-badge live">
+                      <Timer size={11} />
+                      <span>{formatLatency(elapsedMs)}</span>
+                    </span>
+                  )}
                 </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                   {postMode === 'google_search'

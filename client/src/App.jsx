@@ -31,6 +31,7 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
+  const [requestStartTime, setRequestStartTime] = useState(null);
   const abortControllerRef = useRef(null);
 
   // Initial Load
@@ -100,7 +101,11 @@ export default function App() {
         }
 
         if (targetProvider) setSelectedProvider(targetProvider);
-        if (targetModel) setSelectedModel(targetModel);
+        if ((targetProvider === 'ollama' || targetProvider === 'lmstudio') && providerHealth?.[targetProvider]?.loadedModel) {
+          setSelectedModel(providerHealth[targetProvider].loadedModel);
+        } else if (targetModel) {
+          setSelectedModel(targetModel);
+        }
       }
     } catch (err) {
       console.error('Failed to load conversation details:', err);
@@ -108,25 +113,41 @@ export default function App() {
   };
 
   const handleModelChange = async (newProv, newModel) => {
-    if (newProv) setSelectedProvider(newProv);
-    if (newModel) setSelectedModel(newModel);
+    const effectiveProv = newProv || selectedProvider;
+    let resolvedModel = newModel;
+
+    if (effectiveProv) setSelectedProvider(effectiveProv);
+    if (resolvedModel) setSelectedModel(resolvedModel);
+
+    if (effectiveProv === 'ollama' || effectiveProv === 'lmstudio') {
+      try {
+        const h = await api.getHealth();
+        setProviderHealth(h);
+        if (h?.[effectiveProv]?.loadedModel) {
+          resolvedModel = h[effectiveProv].loadedModel;
+          setSelectedModel(resolvedModel);
+        }
+      } catch (err) {
+        console.error('Failed to refresh local provider health:', err);
+      }
+    }
 
     if (activeConvId) {
       try {
         await api.updateConversation(activeConvId, {
-          provider: newProv || selectedProvider,
-          model: newModel || selectedModel
+          provider: effectiveProv,
+          model: resolvedModel || selectedModel
         });
         setConversations((prev) =>
           prev.map((c) =>
             c.id === activeConvId
-              ? { ...c, default_provider: newProv || c.default_provider, default_model: newModel || c.default_model }
+              ? { ...c, default_provider: effectiveProv || c.default_provider, default_model: resolvedModel || c.default_model }
               : c
           )
         );
         setCurrentConversation((prev) =>
           prev && prev.id === activeConvId
-            ? { ...prev, default_provider: newProv || prev.default_provider, default_model: newModel || prev.default_model }
+            ? { ...prev, default_provider: effectiveProv || prev.default_provider, default_model: resolvedModel || prev.default_model }
             : prev
         );
       } catch (err) {
@@ -146,6 +167,7 @@ export default function App() {
       setActiveConvId(newConv.id);
       setCurrentConversation(newConv);
       setMessages([]);
+      setStreamingText('');
       setCurrentView('chat');
     } catch (err) {
       console.error('Failed to create new conversation:', err);
@@ -172,6 +194,48 @@ export default function App() {
     }
   };
 
+  const handleToggleConversationObsidianExport = async (id, enabled) => {
+    if (!id) return;
+    try {
+      const updated = await api.updateConversation(id, { export_to_obsidian: enabled ? 1 : 0 });
+      const nextFlag = updated.export_to_obsidian ? 1 : 0;
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, export_to_obsidian: nextFlag } : c))
+      );
+      setCurrentConversation((prev) =>
+        prev && prev.id === id ? { ...prev, export_to_obsidian: nextFlag } : prev
+      );
+    } catch (err) {
+      console.error('Failed to toggle Obsidian export:', err);
+    }
+  };
+
+  const handleRenameConversation = async (id, newTitle) => {
+    const cleanTitle = (newTitle || '').trim();
+    if (!id || !cleanTitle) return;
+    try {
+      const updated = await api.updateConversation(id, { title: cleanTitle });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title: updated.title || cleanTitle } : c))
+      );
+      setCurrentConversation((prev) =>
+        prev && prev.id === id ? { ...prev, title: updated.title || cleanTitle } : prev
+      );
+    } catch (err) {
+      console.error('Failed to rename conversation:', err);
+    }
+  };
+
+  const handleDeleteMessage = async (messageId) => {
+    if (!activeConvId || !messageId) return;
+    try {
+      await api.deleteMessage(activeConvId, messageId);
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    } catch (err) {
+      console.error('Failed to delete message:', err);
+    }
+  };
+
   const loadSummaries = async () => {
     try {
       const s = await api.getSummaries();
@@ -194,6 +258,7 @@ export default function App() {
   const handleCreatePost = async ({ content, mode, attachment }) => {
     if (isSubmittingPost || isStreaming) return;
     setIsSubmittingPost(true);
+    setRequestStartTime(Date.now());
 
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
@@ -245,6 +310,9 @@ export default function App() {
           setStreamingText('');
 
           if (doneData.aiResponse) {
+            if (doneData.aiResponse.model && (selectedProvider === 'ollama' || selectedProvider === 'lmstudio')) {
+              setSelectedModel(doneData.aiResponse.model);
+            }
             setMessages((prev) => {
               const withoutTemp = prev.filter((m) => m.id !== tempUserMsg.id);
               const userMsg = doneData.userMessage || tempUserMsg;
@@ -271,6 +339,7 @@ export default function App() {
     } finally {
       setIsSubmittingPost(false);
       setIsStreaming(false);
+      setRequestStartTime(null);
       abortControllerRef.current = null;
     }
   };
@@ -400,6 +469,7 @@ export default function App() {
         onSelectConversation={selectConversation}
         onNewConversation={handleNewConversation}
         onDeleteConversation={handleDeleteConversation}
+        onRenameConversation={handleRenameConversation}
         providerHealth={providerHealth}
         onOpenSettings={() => setIsSettingsOpen(true)}
       />
@@ -438,6 +508,10 @@ export default function App() {
             onSendToWriter={handleSendToWriter}
             onOpenArchive={() => setCurrentView('archive')}
             onOpenDigest={() => setCurrentView('summary')}
+            onRenameConversation={(newTitle) => activeConvId && handleRenameConversation(activeConvId, newTitle)}
+            onToggleObsidianExport={(enabled) => activeConvId && handleToggleConversationObsidianExport(activeConvId, enabled)}
+            onDeleteMessage={handleDeleteMessage}
+            requestStartTime={requestStartTime}
             isActive={currentView === 'chat'}
           />
         </div>

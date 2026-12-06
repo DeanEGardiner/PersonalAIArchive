@@ -54,16 +54,22 @@ export const api = {
     });
   },
 
-  updateConversation(id, { title, provider, model }) {
+  updateConversation(id, { title, provider, model, export_to_obsidian }) {
     return request(`/api/conversations/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, provider, model })
+      body: JSON.stringify({ title, provider, model, export_to_obsidian })
     });
   },
 
   deleteConversation(id) {
     return request(`/api/conversations/${id}`, {
+      method: 'DELETE'
+    });
+  },
+
+  deleteMessage(conversationId, messageId) {
+    return request(`/api/conversations/${conversationId}/messages/${messageId}`, {
       method: 'DELETE'
     });
   },
@@ -327,11 +333,11 @@ export const api = {
     return request(`/api/documents/${id}`);
   },
 
-  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, syncToObsidian = false }) {
+  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian = false }) {
     return request(`/api/documents/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, contentMd, aiHighlightsJson, obsidianRelPath, syncToObsidian })
+      body: JSON.stringify({ title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian })
     });
   },
 
