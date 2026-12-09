@@ -9,12 +9,6 @@ let cachedGeminiModels = null;
 let cachedGeminiModelsExpires = 0;
 
 class ProviderRouter {
-  getOpenAIClient(apiKey) {
-    const key = apiKey || config.getApiKey('openai');
-    if (!key) throw new Error('OpenAI API Key is missing. Please set it in Settings or .env');
-    return new OpenAI({ apiKey: key });
-  }
-
   getGeminiClient(apiKey) {
     const key = apiKey || config.getApiKey('gemini');
     if (!key) throw new Error('Gemini API Key is missing. Please set it in Settings or .env');
@@ -45,7 +39,6 @@ class ProviderRouter {
 
   async checkHealth() {
     const geminiKey = config.getApiKey('gemini');
-    const openAiKey = config.getApiKey('openai');
     const ollamaUrl = config.getOllamaUrl();
     const lmStudioUrl = config.getLMStudioUrl();
 
@@ -54,11 +47,6 @@ class ProviderRouter {
         available: !!geminiKey, 
         name: 'Google Gemini', 
         models: config.FALLBACK_MODEL_LISTS.gemini 
-      },
-      openai: { 
-        available: !!openAiKey, 
-        name: 'OpenAI ChatGPT', 
-        models: config.FALLBACK_MODEL_LISTS.openai 
       },
       ollama: { available: false, name: 'Ollama (Local :11434)', models: [] },
       lmstudio: { available: false, name: 'LM Studio (Local :1234)', models: [] }
@@ -221,8 +209,6 @@ class ProviderRouter {
   async streamChat({ provider, model, messages, systemPrompt, apiKey, abortSignal, onChunk = () => {}, jsonMode = false }) {
     if (provider === 'gemini') {
       return this.streamGemini({ model: config.resolveModel('gemini', model), messages, systemPrompt, apiKey, onChunk, abortSignal, jsonMode });
-    } else if (provider === 'openai') {
-      return this.streamOpenAI({ model: config.resolveModel('openai', model), messages, systemPrompt, apiKey, onChunk, abortSignal, jsonMode });
     } else if (provider === 'ollama') {
       const loadedModel = await this.getLoadedModel('ollama');
       return this.streamOllama({ model: loadedModel || config.resolveModel('ollama', model), messages, systemPrompt, onChunk, abortSignal, jsonMode });
@@ -268,35 +254,6 @@ class ProviderRouter {
       const text = chunk.text || '';
       fullText += text;
       onChunk(text);
-    }
-    return fullText;
-  }
-
-  async streamOpenAI({ model, messages, systemPrompt, apiKey, onChunk, abortSignal, jsonMode }) {
-    const openai = this.getOpenAIClient(apiKey);
-    const apiMessages = [];
-    if (systemPrompt) {
-      apiMessages.push({ role: 'system', content: systemPrompt });
-    }
-    for (const m of messages) {
-      apiMessages.push({ role: m.role, content: m.content });
-    }
-
-    const stream = await openai.chat.completions.create({
-      model,
-      messages: apiMessages,
-      stream: true,
-      ...(jsonMode ? { response_format: { type: 'json_object' } } : {})
-    }, { signal: abortSignal });
-
-    let fullText = '';
-    for await (const chunk of stream) {
-      if (abortSignal && abortSignal.aborted) break;
-      const text = chunk.choices[0]?.delta?.content || '';
-      if (text) {
-        fullText += text;
-        onChunk(text);
-      }
     }
     return fullText;
   }
@@ -566,29 +523,6 @@ ${userPost}
       };
     }
 
-    // OpenAI Cloud
-    if (provider === 'openai') {
-      const key = apiKey || config.getApiKey('openai');
-      if (!key) {
-        throw new Error('OpenAI API Key is missing. Please configure your OpenAI API Key in Settings to perform OpenAI Archive Analysis.');
-      }
-      const messages = [{ role: 'user', content: userPromptContent }];
-      const resultText = await this.streamOpenAI({
-        model: targetModel,
-        messages,
-        systemPrompt,
-        apiKey: key,
-        onChunk,
-        abortSignal
-      });
-
-      return {
-        text: resultText || '',
-        provider: 'openai',
-        model: targetModel
-      };
-    }
-
     // Google Gemini Cloud
     if (provider === 'gemini') {
       const key = apiKey || config.getApiKey('gemini');
@@ -636,7 +570,7 @@ ${userPost}
       };
     }
 
-    throw new Error(`Unsupported provider "${provider}". Please choose a local model (Ollama / LM Studio), OpenAI, or Google Gemini.`);
+    throw new Error(`Unsupported provider "${provider}". Please choose a local model (Ollama / LM Studio) or Google Gemini.`);
   }
 
   /**

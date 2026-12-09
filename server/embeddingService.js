@@ -132,6 +132,13 @@ class EmbeddingService {
     this.triggerProcessing();
   }
 
+  // Queue an email message for background embedding
+  queueEmailMessage(msgId, accountId, text) {
+    if (!msgId || !accountId || !text) return;
+    this.queue.push({ type: 'email_message', id: msgId, accountId, text });
+    this.triggerProcessing();
+  }
+
   triggerProcessing() {
     if (this.isProcessing) return;
     setImmediate(() => this.processQueue());
@@ -186,6 +193,12 @@ class EmbeddingService {
                 VALUES (?, ?, ?)
                 ON CONFLICT(chunk_id) DO UPDATE SET embedding = excluded.embedding, model = excluded.model
               `).run(item.id, buffer, model);
+            } else if (item.type === 'email_message') {
+              db.prepare(`
+                INSERT INTO email_embeddings (msg_id, account_id, embedding, model)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(msg_id) DO UPDATE SET embedding = excluded.embedding, model = excluded.model
+              `).run(item.id, item.accountId, buffer, model);
             }
           }
         } catch (err) {

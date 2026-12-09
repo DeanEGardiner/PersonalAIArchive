@@ -5,12 +5,11 @@
  */
 const { db } = require('./db');
 
-const PROVIDERS = ['gemini', 'openai', 'ollama', 'lmstudio'];
+const PROVIDERS = ['gemini', 'ollama', 'lmstudio'];
 const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
 
 const DEFAULT_MODELS = {
   gemini: 'gemini-3.8-flash',
-  openai: 'gpt-4o-mini',
   ollama: 'gemma4:12b-mlx',
   lmstudio: 'qwen/qwen3.8-27b'
 };
@@ -18,7 +17,6 @@ const DEFAULT_MODELS = {
 // Shown when a provider can't be probed for its live model list
 const FALLBACK_MODEL_LISTS = {
   gemini: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-pro'],
-  openai: ['gpt-4o-mini', 'gpt-4o', 'o3-mini', 'gpt-4-turbo'],
   ollama: [],
   lmstudio: []
 };
@@ -30,7 +28,7 @@ const DEFAULT_URLS = {
 };
 
 // Keys whose values must never be returned to the browser in full
-const SECRET_KEYS = new Set(['gemini_api_key', 'openai_api_key']);
+const SECRET_KEYS = new Set(['gemini_api_key']);
 
 // History & context limits for AI posts
 const HISTORY_TURNS = 12;
@@ -92,7 +90,6 @@ function getPublicSettings() {
 
 function getApiKey(provider) {
   if (provider === 'gemini') return getSetting('gemini_api_key') || process.env.GEMINI_API_KEY || null;
-  if (provider === 'openai') return getSetting('openai_api_key') || process.env.OPENAI_API_KEY || null;
   return null;
 }
 

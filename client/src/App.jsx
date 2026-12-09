@@ -6,12 +6,15 @@ import SummaryView from './components/SummaryView';
 import ObsidianNotesView from './components/ObsidianNotesView';
 import MindMapView from './components/MindMapView';
 import DocumentWriterView from './components/DocumentWriterView';
+import FoldersView from './components/FoldersView';
+import EmailView from './components/EmailView';
 import SettingsModal from './components/SettingsModal';
 import { api } from './api';
 
 export default function App() {
   const [currentView, setCurrentView] = useState('chat'); // 'chat' | 'archive' | 'summary' | 'obsidian' | 'mindmap'
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [emailAccountsRefreshKey, setEmailAccountsRefreshKey] = useState(0);
   const [externalInputText, setExternalInputText] = useState('');
 
   // App Data State
@@ -452,6 +455,11 @@ export default function App() {
     setCurrentView('chat');
   };
 
+  const handleNavigateToWriterDocument = (documentId) => {
+    setWriterSeedPayload({ mode: 'open', targetDocumentId: documentId });
+    setCurrentView('writer');
+  };
+
   const handleNavigateToObsidianNote = (noteId, noteTitle = '') => {
     setTargetObsidianNoteId(noteId);
     setTargetObsidianSearchQuery(noteTitle || '');
@@ -554,8 +562,25 @@ export default function App() {
         {currentView === 'mindmap' && (
           <MindMapView 
             onNavigateToNote={handleNavigateToObsidianNote}
+            onNavigateToDocument={handleNavigateToWriterDocument}
             onNavigateToChatWithContext={handleStartChatWithNote}
             onNavigateToConversation={handleNavigateToConversation}
+          />
+        )}
+
+        {currentView === 'folders' && (
+          <FoldersView
+            providerHealth={providerHealth}
+            onSendToWriter={handleSendToWriter}
+          />
+        )}
+
+        {currentView === 'email' && (
+          <EmailView
+            providerHealth={providerHealth}
+            onSendToWriter={handleSendToWriter}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            refreshKey={emailAccountsRefreshKey}
           />
         )}
 
@@ -585,8 +610,15 @@ export default function App() {
       {/* Settings Modal */}
       <SettingsModal 
         isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        onSaved={loadHealth}
+        onClose={() => {
+          setIsSettingsOpen(false);
+          setEmailAccountsRefreshKey((k) => k + 1);
+        }}
+        onSaved={() => {
+          loadHealth();
+          setEmailAccountsRefreshKey((k) => k + 1);
+        }}
+        onEmailAccountsChanged={() => setEmailAccountsRefreshKey((k) => k + 1)}
         onRestoreComplete={handleRestoreComplete}
       />
     </div>

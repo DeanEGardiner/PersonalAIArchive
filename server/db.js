@@ -6,8 +6,9 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_PATH = path.join(DATA_DIR, 'archive.db');
 const SUMMARIES_DIR = path.join(DATA_DIR, 'summaries');
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
+const EMAIL_ATTACHMENTS_DIR = path.join(DATA_DIR, 'email_attachments');
 
-for (const dir of [DATA_DIR, SUMMARIES_DIR, MEDIA_DIR]) {
+for (const dir of [DATA_DIR, SUMMARIES_DIR, MEDIA_DIR, EMAIL_ATTACHMENTS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -488,6 +489,183 @@ const migrations = [
     if (!hasColumn('documents', 'export_to_obsidian')) {
       db.exec('ALTER TABLE documents ADD COLUMN export_to_obsidian INTEGER DEFAULT 0');
     }
+  },
+  // 12. Folders mode: indexed_folders, folder_files, folder_files_fts, folder_queries
+  () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS indexed_folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL UNIQUE,
+        source_type TEXT DEFAULT 'local',
+        file_count INTEGER DEFAULT 0,
+        skipped_count INTEGER DEFAULT 0,
+        last_indexed_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS folder_files (
+        id TEXT PRIMARY KEY,
+        folder_id TEXT NOT NULL REFERENCES indexed_folders(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        ext TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER DEFAULT 0,
+        mtime_ms INTEGER DEFAULT 0,
+        checksum TEXT,
+        extracted_text TEXT NOT NULL DEFAULT '',
+        char_count INTEGER DEFAULT 0,
+        summary_md TEXT,
+        summary_provider TEXT,
+        summary_model TEXT,
+        summary_updated_at TIMESTAMP,
+        status TEXT DEFAULT 'indexed',
+        error_msg TEXT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(folder_id, rel_path)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_folder_files_folder ON folder_files(folder_id, rel_path);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS folder_files_fts USING fts5(
+        file_id UNINDEXED,
+        folder_id UNINDEXED,
+        file_name,
+        rel_path,
+        extracted_text,
+        tokenize='porter unicode61'
+      );
+
+      CREATE TABLE IF NOT EXISTS folder_queries (
+        id TEXT PRIMARY KEY,
+        folder_id TEXT NOT NULL REFERENCES indexed_folders(id) ON DELETE CASCADE,
+        scope_rel_path TEXT,
+        question TEXT NOT NULL,
+        answer_md TEXT NOT NULL,
+        citations_json TEXT,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        latency_ms INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_folder_queries_folder ON folder_queries(folder_id, created_at DESC);
+    `);
+  },
+  // 13. Email mode: email_accounts, email_messages, email_messages_fts, email_queries
+  () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_accounts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        provider_type TEXT NOT NULL DEFAULT 'roundcube',
+        email TEXT NOT NULL,
+        imap_host TEXT NOT NULL,
+        imap_port INTEGER NOT NULL DEFAULT 993,
+        use_tls INTEGER NOT NULL DEFAULT 1,
+        password_enc TEXT NOT NULL,
+        sync_days INTEGER DEFAULT 90,
+        mailbox_scope TEXT DEFAULT 'INBOX',
+        message_count INTEGER DEFAULT 0,
+        last_synced_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS email_messages (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
+        mailbox TEXT NOT NULL DEFAULT 'INBOX',
+        uid INTEGER NOT NULL,
+        message_id TEXT,
+        subject TEXT NOT NULL DEFAULT '(No Subject)',
+        from_addr TEXT NOT NULL DEFAULT '',
+        to_addr TEXT NOT NULL DEFAULT '',
+        date_iso TEXT,
+        body_text TEXT NOT NULL DEFAULT '',
+        attachments_json TEXT,
+        attachment_text TEXT NOT NULL DEFAULT '',
+        summary_md TEXT,
+        summary_provider TEXT,
+        summary_model TEXT,
+        summary_updated_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(account_id, mailbox, uid)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_messages_account_date ON email_messages(account_id, date_iso DESC);
+      CREATE INDEX IF NOT EXISTS idx_email_messages_mailbox ON email_messages(account_id, mailbox);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS email_messages_fts USING fts5(
+        msg_id UNINDEXED,
+        account_id UNINDEXED,
+        subject,
+        from_addr,
+        to_addr,
+        body_text,
+        attachment_text,
+        tokenize='porter unicode61'
+      );
+
+      CREATE TABLE IF NOT EXISTS email_queries (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
+        mailbox TEXT,
+        scope_msg_id TEXT,
+        question TEXT NOT NULL,
+        answer_md TEXT NOT NULL,
+        citations_json TEXT,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        latency_ms INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_queries_account ON email_queries(account_id, created_at DESC);
+    `);
+  },
+  // 14. Email vector embeddings for Hybrid Search (FTS5 + cosine similarity + RRF)
+  () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_embeddings (
+        msg_id TEXT PRIMARY KEY REFERENCES email_messages(id) ON DELETE CASCADE,
+        account_id TEXT NOT NULL,
+        embedding BLOB NOT NULL,
+        model TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_email_embeddings_account ON email_embeddings(account_id);
+    `);
+  },
+  // 15. Soft-delete tombstones for email_messages (prevents re-downloading deleted emails)
+  () => {
+    if (!hasColumn('email_messages', 'is_deleted')) {
+      db.exec('ALTER TABLE email_messages ADD COLUMN is_deleted INTEGER DEFAULT 0');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_email_messages_active ON email_messages(account_id, is_deleted, date_iso DESC)');
+  },
+  // 16. Document Writer folders for organizing documents
+  () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS document_folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    if (!hasColumn('documents', 'folder_id')) {
+      db.exec('ALTER TABLE documents ADD COLUMN folder_id TEXT REFERENCES document_folders(id) ON DELETE SET NULL');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(is_deleted, folder_id)');
+  },
+  // 17. Document Writer tags (synced with Obsidian frontmatter & Mind Map)
+  () => {
+    if (!hasColumn('documents', 'tags_json')) {
+      db.exec("ALTER TABLE documents ADD COLUMN tags_json TEXT DEFAULT '[]'");
+    }
   }
 ];
 
@@ -523,5 +701,6 @@ module.exports = {
   db,
   DATA_DIR,
   SUMMARIES_DIR,
-  MEDIA_DIR
+  MEDIA_DIR,
+  EMAIL_ATTACHMENTS_DIR
 };

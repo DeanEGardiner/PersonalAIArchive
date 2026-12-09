@@ -16,6 +16,8 @@ const embeddingService = require('./embeddingService');
 const hybridSearch = require('./hybridSearch');
 const mindmapService = require('./mindmapService');
 const documentService = require('./documentService');
+const folderService = require('./folderService');
+const emailService = require('./emailService');
 const { markdownToDocxBuffer } = require('./docxExporter');
 
 const app = express();
@@ -1447,9 +1449,30 @@ app.get('/api/obsidian/notes/:id', (req, res) => {
   }
 });
 
+app.patch('/api/obsidian/notes/:id/tags', (req, res) => {
+  try {
+    const tags = Array.isArray(req.body?.tags) ? req.body.tags : [];
+    const updated = obsidianSync.updateNoteTags(req.params.id, tags);
+    if (!updated) {
+      return res.status(404).json({ error: 'Note not found' });
+    }
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // -------------------------------------------------------------
 // Document Writer Endpoints
 // -------------------------------------------------------------
+app.get('/api/documents/tags', (req, res) => {
+  try {
+    res.json(documentService.listAllTags());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/documents', (req, res) => {
   try {
     const docs = documentService.listDocuments();
@@ -1459,10 +1482,46 @@ app.get('/api/documents', (req, res) => {
   }
 });
 
+app.get('/api/document-folders', (req, res) => {
+  try {
+    res.json(documentService.listFolders());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/document-folders', (req, res) => {
+  try {
+    const { name } = req.body || {};
+    res.status(201).json(documentService.createFolder(name));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/document-folders/:id', (req, res) => {
+  try {
+    const { name } = req.body || {};
+    res.json(documentService.renameFolder(req.params.id, name));
+  } catch (err) {
+    const status = err.message === 'Folder not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.delete('/api/document-folders/:id', (req, res) => {
+  try {
+    res.json(documentService.deleteFolder(req.params.id));
+  } catch (err) {
+    const status = err.message === 'Folder not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
 app.post('/api/documents', (req, res) => {
   try {
-    const { title, contentMd, obsidianRelPath, createInitialVersion = true } = req.body || {};
-    const doc = documentService.createDocument({ title, contentMd, obsidianRelPath, createInitialVersion });
+    const { title, contentMd, obsidianRelPath, folderId = null, tags = [], createInitialVersion = true } = req.body || {};
+    const doc = documentService.createDocument({ title, contentMd, obsidianRelPath, folderId, tags, createInitialVersion });
     res.status(201).json(doc);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1483,14 +1542,18 @@ app.get('/api/documents/:id', (req, res) => {
 
 app.patch('/api/documents/:id', (req, res) => {
   try {
-    const { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, export_to_obsidian, syncToObsidian = false } = req.body || {};
+    const { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, export_to_obsidian, folderId, folder_id, tags, tagsJson, tags_json, syncToObsidian = false } = req.body || {};
     const resolvedExport = exportToObsidian !== undefined ? exportToObsidian : export_to_obsidian;
+    const resolvedFolderId = folderId !== undefined ? folderId : folder_id;
+    const resolvedTags = tags !== undefined ? tags : (tagsJson !== undefined ? tagsJson : tags_json);
     const updated = documentService.updateDocument(req.params.id, {
       title,
       contentMd,
       aiHighlightsJson,
       obsidianRelPath,
       exportToObsidian: resolvedExport,
+      folderId: resolvedFolderId,
+      tags: resolvedTags,
       syncToObsidian
     });
     res.json(updated);
@@ -1755,6 +1818,332 @@ app.post('/api/documents/:id/ai', async (req, res) => {
     res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
     res.write(`data: ${JSON.stringify({ type: 'done', documentId: doc.id, action, text: fullText, status: abortController.signal.aborted ? 'interrupted' : 'error' })}\n\n`);
     return res.end();
+  }
+});
+
+// -------------------------------------------------------------
+// Folders Mode Endpoints (Read-Only Drive Indexing & Local AI)
+// -------------------------------------------------------------
+app.get('/api/folders', (req, res) => {
+  try {
+    res.json(folderService.listFolders());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/folders', async (req, res) => {
+  try {
+    const { rootPath, name } = req.body || {};
+    const folder = await folderService.addFolder(rootPath, name);
+    res.status(201).json(folder);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/folders/:id', (req, res) => {
+  try {
+    res.json(folderService.removeFolder(req.params.id));
+  } catch (err) {
+    const status = err.message === 'Folder not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/folders/:id/refresh', async (req, res) => {
+  try {
+    const result = await folderService.indexFolder(req.params.id);
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'Folder not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.get('/api/folders/:id/files', (req, res) => {
+  try {
+    const { q = '' } = req.query;
+    res.json(folderService.listFiles(req.params.id, { search: q }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/folders/:id/search', (req, res) => {
+  try {
+    const { q = '', limit = 50 } = req.query;
+    res.json(folderService.searchFolderContent(req.params.id, q, parseInt(limit, 10) || 50));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/folders/files/:fileId', (req, res) => {
+  try {
+    const file = folderService.getFile(req.params.fileId);
+    if (!file) return res.status(404).json({ error: 'File not found' });
+    res.json(file);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/folders/files/:fileId/summarize', async (req, res) => {
+  try {
+    const { provider = 'ollama' } = req.body || {};
+    const result = await folderService.summarizeFile(req.params.fileId, { provider });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'File not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.get('/api/folders/:id/queries', (req, res) => {
+  try {
+    res.json(folderService.listQueries(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/folders/:id/query', async (req, res) => {
+  try {
+    const { question, scopeRelPath = null, provider = 'ollama' } = req.body || {};
+    const result = await folderService.queryFolder(req.params.id, {
+      question,
+      scopeRelPath,
+      provider
+    });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'Folder not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
+// Email Mode Endpoints (Read-Only IMAP & Local AI)
+// -------------------------------------------------------------
+app.get('/api/email/accounts', (req, res) => {
+  try {
+    res.json(emailService.listAccounts());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts', (req, res) => {
+  try {
+    const account = emailService.addAccount(req.body || {});
+    res.status(201).json(account);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/email/accounts/:id', (req, res) => {
+  try {
+    const updated = emailService.updateAccount(req.params.id, req.body || {});
+    res.json(updated);
+  } catch (err) {
+    const status = err.message === 'Email account not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.delete('/api/email/accounts/:id', (req, res) => {
+  try {
+    res.json(emailService.removeAccount(req.params.id));
+  } catch (err) {
+    const status = err.message === 'Email account not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts/test', async (req, res) => {
+  try {
+    const result = await emailService.testConnection(req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts/:id/sync', async (req, res) => {
+  try {
+    const { syncDays, mailboxScope } = req.body || {};
+    const result = await emailService.syncAccount(req.params.id, { syncDays, mailboxScope });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'Email account not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts/:id/sync-stream', async (req, res) => {
+  const { syncDays, mailboxScope } = req.body || {};
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) abortController.abort();
+  });
+
+  try {
+    const result = await emailService.syncAccount(req.params.id, {
+      syncDays,
+      mailboxScope,
+      abortSignal: abortController.signal,
+      onProgress: (progress) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
+        }
+      }
+    });
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type: 'done', ...result })}\n\n`);
+      res.end();
+    }
+  } catch (err) {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+app.get('/api/email/accounts/:id/embeddings', (req, res) => {
+  try {
+    res.json(emailService.getEmbeddingStats(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts/:id/embeddings/backfill', async (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) abortController.abort();
+  });
+
+  try {
+    const result = await emailService.backfillAccountEmbeddings(req.params.id, {
+      abortSignal: abortController.signal,
+      onProgress: (progress) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ type: 'progress', ...progress })}\n\n`);
+        }
+      }
+    });
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type: 'done', ...result })}\n\n`);
+      res.end();
+    }
+  } catch (err) {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ type: 'error', error: err.message })}\n\n`);
+      res.end();
+    }
+  }
+});
+
+app.get('/api/email/accounts/:id/mailboxes', (req, res) => {
+  try {
+    res.json(emailService.listMailboxes(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/email/accounts/:id/messages', (req, res) => {
+  try {
+    const { mailbox = '', q = '', limit = 200 } = req.query;
+    res.json(emailService.listMessages(req.params.id, { mailbox, search: q, limit: parseInt(limit, 10) || 200 }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/email/accounts/:id/search', (req, res) => {
+  try {
+    const { q = '', limit = 50 } = req.query;
+    res.json(emailService.searchMessages(req.params.id, q, parseInt(limit, 10) || 50));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/email/accounts/:id/queries', (req, res) => {
+  try {
+    res.json(emailService.listQueries(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/accounts/:id/query', async (req, res) => {
+  try {
+    const { question, mailbox = null, scopeMsgId = null, provider = 'ollama', deepScan = false } = req.body || {};
+    const result = await emailService.queryAccount(req.params.id, {
+      question,
+      mailbox,
+      scopeMsgId,
+      provider,
+      deepScan
+    });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'Email account not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.get('/api/email/messages/:msgId', (req, res) => {
+  try {
+    const msg = emailService.getMessage(req.params.msgId);
+    if (!msg) return res.status(404).json({ error: 'Email message not found' });
+    res.json(msg);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/email/messages/:msgId', (req, res) => {
+  try {
+    res.json(emailService.deleteMessage(req.params.msgId));
+  } catch (err) {
+    const status = err.message === 'Email message not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/email/messages/:msgId/summarize', async (req, res) => {
+  try {
+    const { provider = 'ollama' } = req.body || {};
+    const result = await emailService.summarizeMessage(req.params.msgId, { provider });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'Email message not found' ? 404 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.get('/api/email/attachments/:msgId/:fileName', (req, res) => {
+  try {
+    const { fullPath, fileName } = emailService.getAttachmentFilePath(req.params.msgId, req.params.fileName);
+    res.download(fullPath, fileName);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
   }
 });
 

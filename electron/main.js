@@ -1,5 +1,5 @@
 require('dotenv').config();
-const { app, BrowserWindow, Menu, MenuItem, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, MenuItem, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
 
@@ -328,6 +328,22 @@ app.whenReady().then(() => {
       console.error('Failed to set spellcheck languages:', err);
     }
     return false;
+  });
+
+  ipcMain.handle('dialog:select-folder', async () => {
+    try {
+      const result = await dialog.showOpenDialog(mainWindow || undefined, {
+        title: 'Select Local or Cloud Drive Folder',
+        properties: ['openDirectory', 'dontAddToRecent']
+      });
+      if (result.canceled || !result.filePaths?.length) {
+        return null;
+      }
+      return result.filePaths[0];
+    } catch (err) {
+      console.error('[Electron] Folder picker error:', err);
+      return null;
+    }
   });
 
   setupApplicationMenu();

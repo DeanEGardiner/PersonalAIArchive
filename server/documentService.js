@@ -13,6 +13,134 @@ class DocumentService {
     return crypto.createHash('sha256').update(content || '', 'utf8').digest('hex');
   }
 
+  normalizeTags(rawTags) {
+    let arr = [];
+    if (Array.isArray(rawTags)) {
+      arr = rawTags;
+    } else if (typeof rawTags === 'string') {
+      const trimmed = rawTags.trim();
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) arr = parsed;
+        } catch (_) {
+          arr = trimmed.split(',');
+        }
+      } else {
+        arr = trimmed.split(',');
+      }
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of arr) {
+      const clean = String(item || '').trim().replace(/^#+/, '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  parseTagsJson(tagsJson) {
+    if (!tagsJson) return [];
+    try {
+      const parsed = typeof tagsJson === 'string' ? JSON.parse(tagsJson) : tagsJson;
+      return Array.isArray(parsed) ? this.normalizeTags(parsed) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  extractTagsFromMarkdown(contentMd) {
+    if (!contentMd || typeof contentMd !== 'string') return [];
+    const tags = [];
+    const fmMatch = contentMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    if (fmMatch) {
+      const fm = fmMatch[1];
+      const tagsBlockMatch = fm.match(/(?:^|\n)[ \t]*(?:tags?|categories)[ \t]*:[ \t]*([^\r\n]*)/i);
+      if (tagsBlockMatch) {
+        const lineVal = tagsBlockMatch[1].trim();
+        if (lineVal.startsWith('[')) {
+          for (const t of lineVal.replace(/[\[\]"']/g, '').split(',')) {
+            if (t.trim()) tags.push(t.trim());
+          }
+        } else if (lineVal) {
+          for (const t of lineVal.split(',')) {
+            if (t.trim()) tags.push(t.trim());
+          }
+        }
+        const afterTags = fm.slice(tagsBlockMatch.index + tagsBlockMatch[0].length);
+        for (const line of afterTags.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          if (/^[a-zA-Z0-9_-]+\s*:/.test(line)) break;
+          const m = line.match(/^\s*-\s*(.+)$/);
+          if (m) tags.push(m[1].trim().replace(/^["']|["']$/g, ''));
+        }
+      }
+    }
+    const body = fmMatch ? contentMd.slice(fmMatch[0].length) : contentMd;
+    for (const m of body.matchAll(/(?:^|\s)#([a-zA-Z0-9_-]{2,40})/g)) {
+      tags.push(m[1]);
+    }
+    return this.normalizeTags(tags);
+  }
+
+  formatMarkdownWithTags(contentMd, tags = []) {
+    const cleanTags = this.normalizeTags(tags);
+    const body = contentMd || '';
+    if (cleanTags.length === 0) {
+      const fmMatch = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+      if (!fmMatch) return body;
+      const rest = body.slice(fmMatch[0].length);
+      const cleanedFm = fmMatch[1]
+        .replace(/(?:^|\n)[ \t]*tags?[ \t]*:[\s\S]*?(?=\n[a-zA-Z0-9_-]+[ \t]*:|$)/i, '')
+        .trim();
+      return cleanedFm ? `---\n${cleanedFm}\n---\n\n${rest}` : rest;
+    }
+
+    const yamlTagsLines = `tags:\n${cleanTags.map((t) => `  - "${t.replace(/"/g, '\\"')}"`).join('\n')}`;
+    const fmMatch = body.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    if (fmMatch) {
+      let fm = fmMatch[1];
+      const rest = body.slice(fmMatch[0].length);
+      if (/(?:^|\n)[ \t]*tags?[ \t]*:/i.test(fm)) {
+        fm = fm.replace(/(?:^|\n)[ \t]*tags?[ \t]*:[\s\S]*?(?=\n[a-zA-Z0-9_-]+[ \t]*:|$)/i, `\n${yamlTagsLines}`).trim();
+      } else {
+        fm = `${fm.trim()}\n${yamlTagsLines}`;
+      }
+      return `---\n${fm}\n---\n\n${rest}`;
+    }
+    return `---\n${yamlTagsLines}\n---\n\n${body}`;
+  }
+
+  listAllTags() {
+    const docs = db.prepare('SELECT tags_json, content_md FROM documents WHERE is_deleted = 0').all();
+    const counts = new Map();
+    for (const d of docs) {
+      const merged = this.normalizeTags([
+        ...this.parseTagsJson(d.tags_json),
+        ...this.extractTagsFromMarkdown(d.content_md)
+      ]);
+      for (const t of merged) {
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+    }
+    try {
+      const notes = db.prepare('SELECT content FROM obsidian_notes').all();
+      for (const n of notes) {
+        for (const t of this.extractTagsFromMarkdown(n.content)) {
+          counts.set(t, (counts.get(t) || 0) + 1);
+        }
+      }
+    } catch (_) {}
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }
+
   countWords(contentMd) {
     if (!contentMd || typeof contentMd !== 'string') return 0;
     const stripped = contentMd
@@ -68,6 +196,75 @@ class DocumentService {
     return resolvedTarget;
   }
 
+  listFolders() {
+    return db.prepare(`
+      SELECT
+        f.*,
+        (SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id AND d.is_deleted = 0) AS document_count
+      FROM document_folders f
+      ORDER BY lower(f.name) ASC
+    `).all();
+  }
+
+  createFolder(name) {
+    const cleanName = (name || '').trim() || 'New Folder';
+    const id = uuidv4();
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO document_folders (id, name, created_at, updated_at)
+      VALUES (?, ?, ?, ?)
+    `).run(id, cleanName, now, now);
+    return db.prepare(`
+      SELECT f.*, 0 AS document_count
+      FROM document_folders f
+      WHERE f.id = ?
+    `).get(id);
+  }
+
+  renameFolder(id, name) {
+    const existing = db.prepare('SELECT * FROM document_folders WHERE id = ?').get(id);
+    if (!existing) throw new Error('Folder not found');
+    const cleanName = (name || '').trim();
+    if (!cleanName) throw new Error('Folder name cannot be empty');
+    const now = new Date().toISOString();
+    db.prepare('UPDATE document_folders SET name = ?, updated_at = ? WHERE id = ?').run(cleanName, now, id);
+    return db.prepare(`
+      SELECT
+        f.*,
+        (SELECT COUNT(*) FROM documents d WHERE d.folder_id = f.id AND d.is_deleted = 0) AS document_count
+      FROM document_folders f
+      WHERE f.id = ?
+    `).get(id);
+  }
+
+  deleteFolder(id) {
+    const existing = db.prepare('SELECT * FROM document_folders WHERE id = ?').get(id);
+    if (!existing) throw new Error('Folder not found');
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare('UPDATE documents SET folder_id = NULL, updated_at = ? WHERE folder_id = ?').run(now, id);
+      db.prepare('DELETE FROM document_folders WHERE id = ?').run(id);
+    })();
+    return { success: true, id };
+  }
+
+  hydrateDocumentTags(doc) {
+    if (!doc) return null;
+    const stored = this.parseTagsJson(doc.tags_json);
+    if (stored.length > 0) {
+      return { ...doc, tags: stored };
+    }
+    const extracted = this.extractTagsFromMarkdown(doc.content_md || '');
+    if (extracted.length > 0) {
+      return {
+        ...doc,
+        tags_json: JSON.stringify(extracted),
+        tags: extracted
+      };
+    }
+    return { ...doc, tags: [] };
+  }
+
   listDocuments() {
     return db.prepare(`
       SELECT
@@ -76,21 +273,22 @@ class DocumentService {
       FROM documents d
       WHERE d.is_deleted = 0
       ORDER BY d.updated_at DESC
-    `).all();
+    `).all().map((d) => this.hydrateDocumentTags(d));
   }
 
   getDocument(id) {
     if (!id) return null;
-    return db.prepare(`
+    const doc = db.prepare(`
       SELECT
         d.*,
         (SELECT COUNT(*) FROM document_versions v WHERE v.document_id = d.id) AS version_count
       FROM documents d
       WHERE d.id = ? AND d.is_deleted = 0
     `).get(id) || null;
+    return this.hydrateDocumentTags(doc);
   }
 
-  createDocument({ title = 'Untitled Document', contentMd = '', obsidianRelPath = null, createInitialVersion = true } = {}) {
+  createDocument({ title = 'Untitled Document', contentMd = '', obsidianRelPath = null, folderId = null, tags = [], createInitialVersion = true } = {}) {
     const id = uuidv4();
     const now = new Date().toISOString();
     const cleanTitle = (title || 'Untitled Document').trim() || 'Untitled Document';
@@ -98,14 +296,17 @@ class DocumentService {
     const wordCount = this.countWords(content);
     const checksum = this.computeChecksum(content);
     const relPath = obsidianRelPath || path.join(DOCUMENTS_VAULT_SUBDIR, `${this.sanitizeFileName(cleanTitle)}_${id.slice(0, 6)}.md`);
+    const resolvedFolderId = folderId || null;
+    const normalizedTags = this.normalizeTags([...this.normalizeTags(tags), ...this.extractTagsFromMarkdown(content)]);
+    const tagsJson = JSON.stringify(normalizedTags);
 
     let initialVersionId = null;
 
     db.transaction(() => {
       db.prepare(`
-        INSERT INTO documents (id, title, content_md, obsidian_rel_path, obsidian_checksum, current_version_id, ai_highlights_json, word_count, created_at, updated_at, is_deleted)
-        VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 0)
-      `).run(id, cleanTitle, content, relPath, null, wordCount, now, now);
+        INSERT INTO documents (id, title, content_md, obsidian_rel_path, obsidian_checksum, current_version_id, ai_highlights_json, folder_id, tags_json, word_count, created_at, updated_at, is_deleted)
+        VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, 0)
+      `).run(id, cleanTitle, content, relPath, null, resolvedFolderId, tagsJson, wordCount, now, now);
 
       if (createInitialVersion) {
         initialVersionId = uuidv4();
@@ -129,7 +330,7 @@ class DocumentService {
     return this.getDocument(id);
   }
 
-  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian = false } = {}) {
+  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, folderId, tags, tagsJson, syncToObsidian = false } = {}) {
     const existing = this.getDocument(id);
     if (!existing) {
       throw new Error('Document not found');
@@ -143,13 +344,18 @@ class DocumentService {
       : existing.ai_highlights_json;
     const nextRelPath = obsidianRelPath !== undefined ? obsidianRelPath : existing.obsidian_rel_path;
     const nextExport = exportToObsidian !== undefined ? (exportToObsidian ? 1 : 0) : (existing.export_to_obsidian ? 1 : 0);
+    const nextFolderId = folderId !== undefined ? (folderId || null) : (existing.folder_id || null);
+    const rawTags = tags !== undefined ? tags : tagsJson;
+    const nextTagsJson = rawTags !== undefined
+      ? JSON.stringify(this.normalizeTags(rawTags))
+      : (existing.tags_json || '[]');
     const wordCount = this.countWords(nextContent);
 
     db.prepare(`
       UPDATE documents
-      SET title = ?, content_md = ?, ai_highlights_json = ?, obsidian_rel_path = ?, export_to_obsidian = ?, word_count = ?, updated_at = ?
+      SET title = ?, content_md = ?, ai_highlights_json = ?, obsidian_rel_path = ?, export_to_obsidian = ?, folder_id = ?, tags_json = ?, word_count = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextTitle, nextContent, nextHighlights, nextRelPath, nextExport, wordCount, now, id);
+    `).run(nextTitle, nextContent, nextHighlights, nextRelPath, nextExport, nextFolderId, nextTagsJson, wordCount, now, id);
 
     const updated = this.getDocument(id);
     const turnedOn = nextExport === 1 && !existing.export_to_obsidian;
@@ -331,7 +537,9 @@ class DocumentService {
     const targetPath = this.safeResolveInVault(vaultPath, relPath);
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
 
-    const content = doc.content_md || '';
+    const rawContent = doc.content_md || '';
+    const tags = this.parseTagsJson(doc.tags_json);
+    const content = this.formatMarkdownWithTags(rawContent, tags);
     const checksum = this.computeChecksum(content);
 
     let wroteFile = false;

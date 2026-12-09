@@ -8,7 +8,9 @@ import {
   BookOpen,
   Network,
   FileEdit,
-  Pencil
+  Pencil,
+  FolderOpen,
+  Mail
 } from 'lucide-react';
 import { getObsidianExportStatus } from '../utils/obsidianStatus';
 
@@ -24,7 +26,7 @@ export default function Sidebar({
   providerHealth,
   onOpenSettings
 }) {
-  const isCollapsed = currentView === 'writer' || currentView === 'mindmap';
+  const isCollapsed = currentView === 'writer' || currentView === 'mindmap' || currentView === 'folders' || currentView === 'email';
   const [editingConvId, setEditingConvId] = useState(null);
   const [editingTitle, setEditingTitle] = useState('');
 
@@ -81,6 +83,22 @@ export default function Sidebar({
         >
           <FileEdit size={14} />
           {!isCollapsed && <span>Writer</span>}
+        </button>
+        <button 
+          className={`nav-tab ${currentView === 'folders' ? 'active' : ''}`}
+          onClick={() => setCurrentView('folders')}
+          title="Drive Folders (Local AI)"
+        >
+          <FolderOpen size={13} />
+          {!isCollapsed && <span>Folders</span>}
+        </button>
+        <button 
+          className={`nav-tab ${currentView === 'email' ? 'active' : ''}`}
+          onClick={() => setCurrentView('email')}
+          title="Email (Read-Only IMAP & Local AI)"
+        >
+          <Mail size={13} />
+          {!isCollapsed && <span>Email</span>}
         </button>
       </div>
 
@@ -228,7 +246,7 @@ export default function Sidebar({
         <div className="health-status-row">
           <span style={{ color: 'var(--text-muted)' }}>Providers</span>
           <div className="provider-pills">
-            {['gemini', 'openai', 'ollama', 'lmstudio'].map((p) => {
+            {['gemini', 'ollama', 'lmstudio'].map((p) => {
               const status = providerHealth?.[p];
               const isOnline = status?.available === true;
               return (

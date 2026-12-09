@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Key, Server, Check, FolderSync, Database, Download, Upload, Cpu, Sparkles } from 'lucide-react';
+import { X, Key, Server, Check, FolderSync, Database, Download, Upload, Cpu, Sparkles, Mail, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import RestoreModal from './RestoreModal';
 
-export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreComplete }) {
+export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreComplete, onEmailAccountsChanged }) {
   const [geminiKey, setGeminiKey] = useState('');
   const [googleSearchModel, setGoogleSearchModel] = useState('gemini-3.8-flash');
   const [geminiModels, setGeminiModels] = useState([
@@ -14,7 +14,6 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
     'gemini-2.5-flash',
     'gemini-2.5-pro'
   ]);
-  const [openAiKey, setOpenAiKey] = useState('');
   const [ollamaUrl, setOllamaUrl] = useState('http://localhost:11434');
   const [lmStudioUrl, setLmStudioUrl] = useState('http://localhost:1234/v1');
   const [obsidianVaultPath, setObsidianVaultPath] = useState('/Users/deangardiner/Documents/DeanGVault');
@@ -24,6 +23,21 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isRestoreOpen, setIsRestoreOpen] = useState(false);
+
+  // Email Accounts (Read-Only IMAP: Gmail / Roundcube)
+  const [emailAccounts, setEmailAccounts] = useState([]);
+  const [emailType, setEmailType] = useState('gmail');
+  const [emailName, setEmailName] = useState('');
+  const [emailAddr, setEmailAddr] = useState('');
+  const [emailHost, setEmailHost] = useState('imap.gmail.com');
+  const [emailPort, setEmailPort] = useState('993');
+  const [emailUseTls, setEmailUseTls] = useState(true);
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailSyncDays, setEmailSyncDays] = useState('90');
+  const [emailMailboxScope, setEmailMailboxScope] = useState('INBOX');
+  const [emailStatusMsg, setEmailStatusMsg] = useState(null);
+  const [isTestingEmail, setIsTestingEmail] = useState(false);
+  const [isSavingEmail, setIsSavingEmail] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -42,7 +56,6 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
       if (health?.gemini?.models?.length > 0) {
         setGeminiModels(health.gemini.models);
       }
-      if (s.openai_api_key) setOpenAiKey(s.openai_api_key);
       if (s.ollama_base_url) setOllamaUrl(s.ollama_base_url);
       if (s.lmstudio_base_url) setLmStudioUrl(s.lmstudio_base_url);
       if (s.obsidian_vault_path) setObsidianVaultPath(s.obsidian_vault_path);
@@ -57,12 +70,86 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
       if (embStatus) {
         setEmbeddingStatus(embStatus);
       }
+
+      const accounts = await api.getEmailAccounts().catch(() => []);
+      setEmailAccounts(accounts || []);
     } catch (e) {
       console.error('Failed to load settings:', e);
     }
   };
 
   const checkVaultTimerRef = useRef(null);
+
+  const handleEmailTypeChange = (nextType) => {
+    setEmailType(nextType);
+    setEmailStatusMsg(null);
+    if (nextType === 'gmail') {
+      setEmailHost('imap.gmail.com');
+      setEmailPort('993');
+      setEmailUseTls(true);
+    } else if (emailHost === 'imap.gmail.com') {
+      setEmailHost('');
+    }
+  };
+
+  const handleTestEmailConnection = async () => {
+    setEmailStatusMsg(null);
+    setIsTestingEmail(true);
+    try {
+      const res = await api.testEmailConnection({
+        providerType: emailType,
+        email: emailAddr,
+        imapHost: emailHost,
+        imapPort: parseInt(emailPort, 10) || 993,
+        useTls: emailUseTls,
+        password: emailPassword
+      });
+      setEmailStatusMsg({ type: 'success', text: `Connected! Found ${res.mailboxes?.length || 0} mailboxes.` });
+    } catch (err) {
+      setEmailStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsTestingEmail(false);
+    }
+  };
+
+  const handleAddEmailAccount = async () => {
+    setEmailStatusMsg(null);
+    setIsSavingEmail(true);
+    try {
+      await api.addEmailAccount({
+        name: emailName,
+        providerType: emailType,
+        email: emailAddr,
+        imapHost: emailHost,
+        imapPort: parseInt(emailPort, 10) || 993,
+        useTls: emailUseTls,
+        password: emailPassword,
+        syncDays: parseInt(emailSyncDays, 10),
+        mailboxScope: emailMailboxScope
+      });
+      const updated = await api.getEmailAccounts();
+      setEmailAccounts(updated || []);
+      onEmailAccountsChanged?.();
+      setEmailName('');
+      setEmailAddr('');
+      setEmailPassword('');
+      setEmailStatusMsg({ type: 'success', text: 'Email account added.' });
+    } catch (err) {
+      setEmailStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setIsSavingEmail(false);
+    }
+  };
+
+  const handleRemoveEmailAccount = async (id) => {
+    try {
+      await api.removeEmailAccount(id);
+      setEmailAccounts((prev) => prev.filter((a) => a.id !== id));
+      onEmailAccountsChanged?.();
+    } catch (err) {
+      setEmailStatusMsg({ type: 'error', text: err.message });
+    }
+  };
 
   const triggerVaultCheck = (val) => {
     if (checkVaultTimerRef.current) clearTimeout(checkVaultTimerRef.current);
@@ -84,9 +171,6 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
       };
       if (geminiKey && !geminiKey.startsWith('••••')) {
         payload.gemini_api_key = geminiKey;
-      }
-      if (openAiKey && !openAiKey.startsWith('••••')) {
-        payload.openai_api_key = openAiKey;
       }
       await api.updateSettings(payload);
       await api.updateObsidianVaultPath(obsidianVaultPath);
@@ -166,21 +250,7 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
                   ))}
                 </select>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  Used for Google Search when the active conversation is using a local AI provider (Ollama / LM Studio) or OpenAI.
-                </span>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">OpenAI API Key</label>
-                <input 
-                  type="password"
-                  className="form-input"
-                  placeholder="sk-proj-..."
-                  value={openAiKey}
-                  onChange={(e) => setOpenAiKey(e.target.value)}
-                />
-                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  Falls back to OPENAI_API_KEY in .env.
+                  Used for Google Search when the active conversation is using a local AI provider (Ollama / LM Studio).
                 </span>
               </div>
 
@@ -206,6 +276,167 @@ export default function SettingsModal({ isOpen, onClose, onSaved, onRestoreCompl
                     onChange={(e) => setLmStudioUrl(e.target.value)}
                   />
                 </div>
+              </div>
+
+              {/* Email Accounts (Read-Only IMAP: Gmail & Roundcube) */}
+              <div className="form-group" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '14px', marginTop: '6px' }}>
+                <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Mail size={15} color="var(--accent-primary)" />
+                  <span>Email Accounts (Read-Only IMAP)</span>
+                </label>
+
+                {emailAccounts.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
+                    {emailAccounts.map((acc) => (
+                      <div
+                        key={acc.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          background: 'rgba(255, 255, 255, 0.04)',
+                          border: '1px solid var(--border-subtle)',
+                          fontSize: '12px'
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                            {acc.name} <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>({acc.provider_type === 'gmail' ? 'Gmail' : 'Roundcube/IMAP'})</span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {acc.email} • {acc.mailbox_scope} • {acc.sync_days === 0 ? 'All time' : `${acc.sync_days}d`} • {acc.message_count || 0} synced
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-delete-conv"
+                          onClick={() => handleRemoveEmailAccount(acc.id)}
+                          title="Remove email account & local cache"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="settings-two-up" style={{ marginBottom: '6px' }}>
+                  <select
+                    className="form-input"
+                    value={emailType}
+                    onChange={(e) => handleEmailTypeChange(e.target.value)}
+                  >
+                    <option value="gmail">Gmail (App Password)</option>
+                    <option value="roundcube">Roundcube / Webmail IMAP</option>
+                  </select>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="Account Label (optional)"
+                    value={emailName}
+                    onChange={(e) => setEmailName(e.target.value)}
+                  />
+                </div>
+
+                <div className="settings-two-up" style={{ marginBottom: '6px' }}>
+                  <input
+                    type="email"
+                    className="form-input"
+                    placeholder="Email address"
+                    value={emailAddr}
+                    onChange={(e) => setEmailAddr(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    className="form-input"
+                    placeholder={emailType === 'gmail' ? 'Google App Password' : 'IMAP Password'}
+                    value={emailPassword}
+                    onChange={(e) => setEmailPassword(e.target.value)}
+                  />
+                </div>
+
+                {emailType === 'roundcube' && (
+                  <div className="settings-two-up" style={{ marginBottom: '6px' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="IMAP Host (e.g. mail.yourdomain.com)"
+                      value={emailHost}
+                      onChange={(e) => setEmailHost(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                      <input
+                        type="number"
+                        className="form-input"
+                        placeholder="993"
+                        value={emailPort}
+                        onChange={(e) => setEmailPort(e.target.value)}
+                        style={{ width: '80px' }}
+                      />
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={emailUseTls}
+                          onChange={(e) => setEmailUseTls(e.target.checked)}
+                        />
+                        <span>SSL/TLS</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div className="settings-two-up" style={{ marginBottom: '8px' }}>
+                  <select
+                    className="form-input"
+                    value={emailSyncDays}
+                    onChange={(e) => setEmailSyncDays(e.target.value)}
+                    title="Default sync time window"
+                  >
+                    <option value="30">Sync Last 30 Days</option>
+                    <option value="90">Sync Last 90 Days</option>
+                    <option value="365">Sync Last 1 Year</option>
+                    <option value="0">Sync All Mail</option>
+                  </select>
+                  <select
+                    className="form-input"
+                    value={emailMailboxScope}
+                    onChange={(e) => setEmailMailboxScope(e.target.value)}
+                    title="Default mailboxes to sync"
+                  >
+                    <option value="INBOX">Inbox Only</option>
+                    <option value="INBOX_SENT">Inbox + Sent</option>
+                    <option value="ALL">All Folders</option>
+                  </select>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleTestEmailConnection}
+                    disabled={isTestingEmail || !emailAddr || !emailPassword}
+                    style={{ fontSize: '12px', padding: '6px 10px' }}
+                  >
+                    {isTestingEmail ? 'Testing...' : 'Test Connection'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleAddEmailAccount}
+                    disabled={isSavingEmail || !emailAddr || !emailPassword}
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                  >
+                    {isSavingEmail ? 'Adding...' : 'Add Email Account'}
+                  </button>
+                </div>
+
+                {emailStatusMsg && (
+                  <div style={{ marginTop: '6px', fontSize: '11.5px', color: emailStatusMsg.type === 'error' ? 'var(--error)' : 'var(--success)' }}>
+                    {emailStatusMsg.text}
+                  </div>
+                )}
               </div>
             </div>
 

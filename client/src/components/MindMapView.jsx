@@ -25,6 +25,7 @@ import { api } from '../api';
 export default function MindMapView({
   initialQuery = '',
   onNavigateToNote,
+  onNavigateToDocument,
   onNavigateToChatWithContext,
   onNavigateToConversation
 }) {
@@ -396,6 +397,9 @@ export default function MindMapView({
           fill = '#2e1c0c';
           stroke = '#f59e0b';
         } else if (n.type === 'digest') {
+          fill = '#062e24';
+          stroke = '#10b981';
+        } else if (n.type === 'document') {
           fill = '#062e24';
           stroke = '#10b981';
         }
@@ -818,16 +822,16 @@ export default function MindMapView({
                   background: selectedNode.type === 'tag' ? 'rgba(6, 182, 212, 0.2)' 
                     : selectedNode.type === 'note' ? 'rgba(236, 72, 153, 0.2)' 
                     : selectedNode.type === 'conversation' ? 'rgba(139, 92, 246, 0.2)'
-                    : selectedNode.type === 'digest' ? 'rgba(16, 185, 129, 0.2)'
+                    : selectedNode.type === 'digest' || selectedNode.type === 'document' ? 'rgba(16, 185, 129, 0.2)'
                     : 'rgba(168, 85, 247, 0.2)',
                   color: selectedNode.type === 'tag' ? '#22d3ee' 
                     : selectedNode.type === 'note' ? '#f472b6' 
                     : selectedNode.type === 'conversation' ? '#c4b5fd'
-                    : selectedNode.type === 'digest' ? '#6ee7b7'
+                    : selectedNode.type === 'digest' || selectedNode.type === 'document' ? '#6ee7b7'
                     : '#c084fc',
                   border: `1px solid ${selectedNode.color || 'var(--accent-primary)'}`
                 }}>
-                  {selectedNode.type === 'conversation' ? 'AI Conversation' : selectedNode.type}
+                  {selectedNode.type === 'conversation' ? 'AI Conversation' : selectedNode.type === 'document' ? 'Writer Document' : selectedNode.type}
                 </span>
                 <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#fff', margin: '8px 0 4px 0', wordBreak: 'break-word' }}>
                   {selectedNode.label}
@@ -935,6 +939,17 @@ export default function MindMapView({
                 >
                   <MessageSquare size={14} color="#fff" />
                   <span>Open Conversation in Chat</span>
+                </button>
+              )}
+
+              {selectedNode.type === 'document' && onNavigateToDocument && (
+                <button
+                  className="btn-secondary"
+                  onClick={() => onNavigateToDocument(selectedNode.documentId)}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '13px' }}
+                >
+                  <ExternalLink size={14} color="#10b981" />
+                  <span>Open in Document Writer</span>
                 </button>
               )}
 

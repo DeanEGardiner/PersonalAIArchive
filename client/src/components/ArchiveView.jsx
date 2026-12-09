@@ -237,7 +237,7 @@ export default function ArchiveView({ conversations, onSelectConversation, setCu
             <span style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
               <Filter size={12} /> Filter Provider:
             </span>
-            {['all', 'gemini', 'openai', 'ollama', 'lmstudio'].map((p) => (
+            {['all', 'gemini', 'ollama', 'lmstudio'].map((p) => (
               <button
                 key={p}
                 onClick={() => setSelectedProviderFilter(p)}

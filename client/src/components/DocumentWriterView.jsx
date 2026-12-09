@@ -35,6 +35,7 @@ import {
   CheckCircle2,
   Sparkles,
   Check,
+  Tag,
   History,
   Search,
   Copy,
@@ -49,7 +50,10 @@ import {
   Square,
   Download,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Folder,
+  FolderPlus,
+  Pencil
 } from 'lucide-react';
 import { api } from '../api';
 import AIChangeMark from '../extensions/AIChangeMark';
@@ -118,6 +122,24 @@ export default function DocumentWriterView({
 
   // Left Rail: 'docs' | 'sources'
   const [leftTab, setLeftTab] = useState('docs');
+  const [folders, setFolders] = useState([]);
+  const [selectedFolderFilter, setSelectedFolderFilter] = useState('all'); // 'all' | 'unfiled' | folderId
+  const [sortBy, setSortBy] = useState(() => {
+    try {
+      return localStorage.getItem('writer_sort_by') || 'updated_desc';
+    } catch (_) {
+      return 'updated_desc';
+    }
+  });
+  const [showNewFolderBox, setShowNewFolderBox] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [editingFolderId, setEditingFolderId] = useState(null);
+  const [editingFolderName, setEditingFolderName] = useState('');
+  const [draggedDocId, setDraggedDocId] = useState(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState(null);
+  const [tagInput, setTagInput] = useState('');
+  const [allTagSuggestions, setAllTagSuggestions] = useState([]);
+
   const [sourceQuery, setSourceQuery] = useState('');
   const [sourceResults, setSourceResults] = useState([]);
   const [isSearchingSources, setIsSearchingSources] = useState(false);
@@ -331,10 +353,22 @@ export default function DocumentWriterView({
     loadVersions(doc.id);
   }, [editor, checkHasAIChanges, loadVersions]);
 
+  const loadFolders = useCallback(async () => {
+    try {
+      const list = await api.getDocumentFolders();
+      setFolders(list || []);
+    } catch (err) {
+      console.error('Failed to load document folders:', err);
+    }
+  }, []);
+
   const loadDocuments = useCallback(async (preferredId = null) => {
     setIsLoading(true);
     try {
-      const list = await api.getDocuments();
+      const [list] = await Promise.all([
+        api.getDocuments(),
+        loadFolders()
+      ]);
       setDocuments(list);
       const targetId = preferredId || initialDocumentId;
       let chosen = targetId ? list.find((d) => d.id === targetId) : null;
@@ -367,9 +401,14 @@ export default function DocumentWriterView({
     if (!writerSeedPayload) return;
 
     const applySeed = async () => {
-      const { title: seedTitle, contentMd: seedContent, obsidianRelPath, mode = 'new', targetDocumentId = null } = writerSeedPayload;
+      const { title: seedTitle, contentMd: seedContent, obsidianRelPath, tags: seedTags = [], mode = 'new', targetDocumentId = null } = writerSeedPayload;
       try {
-        if (mode === 'append') {
+        if (mode === 'open' && targetDocumentId) {
+          const targetDoc = documents.find((d) => d.id === targetDocumentId) || await api.getDocument(targetDocumentId);
+          if (targetDoc) {
+            loadDocumentIntoEditor(targetDoc);
+          }
+        } else if (mode === 'append') {
           const targetId = targetDocumentId || activeDocIdRef.current;
           if (targetId && targetId === activeDocIdRef.current && editor) {
             const currentMd = isRawMode ? rawMarkdown : editor.storage.markdown.getMarkdown();
@@ -403,7 +442,8 @@ export default function DocumentWriterView({
             const created = await api.createDocument({
               title: seedTitle || 'Imported Note',
               contentMd: seedContent || '',
-              obsidianRelPath: obsidianRelPath || null
+              obsidianRelPath: obsidianRelPath || null,
+              tags: seedTags
             });
             setDocuments((prev) => [created, ...prev]);
             loadDocumentIntoEditor(created);
@@ -517,14 +557,94 @@ export default function DocumentWriterView({
 
   const handleCreateDocument = async () => {
     try {
+      const targetFolderId = (selectedFolderFilter !== 'all' && selectedFolderFilter !== 'unfiled')
+        ? selectedFolderIdOrNull(selectedFolderFilter)
+        : null;
       const created = await api.createDocument({
         title: 'Untitled Document',
-        contentMd: ''
+        contentMd: '',
+        folderId: targetFolderId
       });
       setDocuments((prev) => [created, ...prev]);
       loadDocumentIntoEditor(created);
+      loadFolders();
     } catch (err) {
       console.error('Failed to create document:', err);
+    }
+  };
+
+  function selectedFolderIdOrNull(val) {
+    return val && val !== 'all' && val !== 'unfiled' ? val : null;
+  }
+
+  const handleSortChange = (nextSort) => {
+    setSortBy(nextSort);
+    try {
+      localStorage.setItem('writer_sort_by', nextSort);
+    } catch (_) {}
+  };
+
+  const handleCreateFolder = async (e) => {
+    e.preventDefault();
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    try {
+      const created = await api.createDocumentFolder(clean);
+      setFolders((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+      setNewFolderName('');
+      setShowNewFolderBox(false);
+      setSelectedFolderFilter(created.id);
+    } catch (err) {
+      console.error('Failed to create folder:', err);
+    }
+  };
+
+  const handleRenameFolder = async (folderId) => {
+    const clean = editingFolderName.trim();
+    if (!clean) {
+      setEditingFolderId(null);
+      return;
+    }
+    try {
+      const updated = await api.renameDocumentFolder(folderId, clean);
+      setFolders((prev) =>
+        prev.map((f) => (f.id === folderId ? updated : f)).sort((a, b) => a.name.localeCompare(b.name))
+      );
+    } catch (err) {
+      console.error('Failed to rename folder:', err);
+    } finally {
+      setEditingFolderId(null);
+    }
+  };
+
+  const handleDeleteFolder = async (folderId, e) => {
+    e.stopPropagation();
+    try {
+      await api.deleteDocumentFolder(folderId);
+      setFolders((prev) => prev.filter((f) => f.id !== folderId));
+      setDocuments((prev) => prev.map((d) => (d.folder_id === folderId ? { ...d, folder_id: null } : d)));
+      if (activeDoc?.folder_id === folderId) {
+        setActiveDoc((prev) => (prev ? { ...prev, folder_id: null } : prev));
+      }
+      if (selectedFolderFilter === folderId) {
+        setSelectedFolderFilter('all');
+      }
+    } catch (err) {
+      console.error('Failed to delete folder:', err);
+    }
+  };
+
+  const handleMoveDocToFolder = async (docId, nextFolderId) => {
+    const resolved = nextFolderId || null;
+    try {
+      const updated = await api.updateDocument(docId, { folderId: resolved });
+      setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, ...updated, folder_id: resolved } : d)));
+      if (activeDoc?.id === docId) {
+        setActiveDoc((prev) => (prev ? { ...prev, ...updated, folder_id: resolved } : prev));
+      }
+      loadFolders();
+    } catch (err) {
+      console.error('Failed to move document to folder:', err);
     }
   };
 
@@ -864,7 +984,7 @@ export default function DocumentWriterView({
   };
 
   const wordCount = activeDoc?.word_count ?? (rawMarkdown.trim() ? rawMarkdown.trim().split(/\s+/).length : 0);
-  const availableProviders = ['gemini', 'openai', 'ollama', 'lmstudio'];
+  const availableProviders = ['gemini', 'ollama', 'lmstudio'];
   const currentModels = providerHealth?.[aiProvider]?.models || [];
 
   // Restore scroll & cursor position when toggling back to Writer mode
@@ -1021,26 +1141,163 @@ export default function DocumentWriterView({
         {leftTab === 'docs' ? (
           <>
             <div className="writer-rail-header">
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                {documents.length} {documents.length === 1 ? 'Document' : 'Documents'}
-              </span>
-              <button className="writer-new-btn" onClick={handleCreateDocument} title="New Document">
-                <Plus size={14} />
-                <span>New</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <select
+                  className="writer-sort-select"
+                  value={sortBy}
+                  onChange={(e) => handleSortChange(e.target.value)}
+                  title="Sort documents"
+                >
+                  <option value="updated_desc">Newest</option>
+                  <option value="title_asc">Title A–Z</option>
+                  <option value="title_desc">Title Z–A</option>
+                  <option value="words_desc">Word Count</option>
+                </select>
+              </div>
+              <div style={{ display: 'flex', gap: '4px' }}>
+                <button
+                  className="writer-new-btn"
+                  onClick={() => setShowNewFolderBox((v) => !v)}
+                  title="Create Folder"
+                >
+                  <FolderPlus size={14} />
+                </button>
+                <button className="writer-new-btn" onClick={handleCreateDocument} title="New Document">
+                  <Plus size={14} />
+                  <span>New</span>
+                </button>
+              </div>
+            </div>
+
+            {showNewFolderBox && (
+              <form onSubmit={handleCreateFolder} className="writer-new-folder-form">
+                <input
+                  type="text"
+                  placeholder="Folder name..."
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" disabled={!newFolderName.trim()}>Add</button>
+              </form>
+            )}
+
+            {/* Folder Filter & Drop Targets */}
+            <div className="writer-folders-bar">
+              <div
+                className={`writer-folder-row ${selectedFolderFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setSelectedFolderFilter('all')}
+              >
+                <span className="writer-folder-name">All Documents</span>
+                <span className="writer-folder-count">{documents.length}</span>
+              </div>
+              <div
+                className={`writer-folder-row ${selectedFolderFilter === 'unfiled' ? 'active' : ''} ${dragOverFolderId === 'unfiled' ? 'drag-over' : ''}`}
+                onClick={() => setSelectedFolderFilter('unfiled')}
+                onDragOver={(e) => { e.preventDefault(); setDragOverFolderId('unfiled'); }}
+                onDragLeave={() => setDragOverFolderId(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverFolderId(null);
+                  if (draggedDocId) handleMoveDocToFolder(draggedDocId, null);
+                  setDraggedDocId(null);
+                }}
+              >
+                <span className="writer-folder-name">Unfiled</span>
+                <span className="writer-folder-count">{documents.filter((d) => !d.folder_id).length}</span>
+              </div>
+
+              {folders.map((folder) => {
+                const count = documents.filter((d) => d.folder_id === folder.id).length;
+                return (
+                  <div
+                    key={folder.id}
+                    className={`writer-folder-row ${selectedFolderFilter === folder.id ? 'active' : ''} ${dragOverFolderId === folder.id ? 'drag-over' : ''}`}
+                    onClick={() => setSelectedFolderFilter(folder.id)}
+                    onDragOver={(e) => { e.preventDefault(); setDragOverFolderId(folder.id); }}
+                    onDragLeave={() => setDragOverFolderId(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverFolderId(null);
+                      if (draggedDocId) handleMoveDocToFolder(draggedDocId, folder.id);
+                      setDraggedDocId(null);
+                    }}
+                  >
+                    <Folder size={13} style={{ flexShrink: 0, opacity: 0.8 }} />
+                    {editingFolderId === folder.id ? (
+                      <input
+                        type="text"
+                        className="writer-folder-rename-input"
+                        value={editingFolderName}
+                        onChange={(e) => setEditingFolderName(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                        onBlur={() => handleRenameFolder(folder.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleRenameFolder(folder.id);
+                          if (e.key === 'Escape') setEditingFolderId(null);
+                        }}
+                        autoFocus
+                      />
+                    ) : (
+                      <span className="writer-folder-name">{folder.name}</span>
+                    )}
+                    <span className="writer-folder-count">{count}</span>
+                    <div className="writer-folder-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        title="Rename folder"
+                        onClick={() => {
+                          setEditingFolderId(folder.id);
+                          setEditingFolderName(folder.name);
+                        }}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete folder (documents stay unfiled)"
+                        onClick={(e) => handleDeleteFolder(folder.id, e)}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="writer-docs-list">
               {isLoading ? (
                 <div className="writer-empty-hint">Loading documents...</div>
-              ) : documents.length === 0 ? (
-                <div className="writer-empty-hint">
-                  No documents yet.<br />Click <strong>New</strong> to start writing.
-                </div>
-              ) : (
-                documents.map((doc) => (
+              ) : (() => {
+                const filtered = documents.filter((d) => {
+                  if (selectedFolderFilter === 'unfiled') return !d.folder_id;
+                  if (selectedFolderFilter !== 'all') return d.folder_id === selectedFolderFilter;
+                  return true;
+                });
+                const sorted = [...filtered].sort((a, b) => {
+                  if (sortBy === 'title_asc') return (a.title || '').localeCompare(b.title || '');
+                  if (sortBy === 'title_desc') return (b.title || '').localeCompare(a.title || '');
+                  if (sortBy === 'words_desc') return (b.word_count || 0) - (a.word_count || 0);
+                  return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+                });
+
+                if (sorted.length === 0) {
+                  return (
+                    <div className="writer-empty-hint">
+                      {documents.length === 0
+                        ? <>No documents yet.<br />Click <strong>New</strong> to start writing.</>
+                        : 'No documents in this folder.'}
+                    </div>
+                  );
+                }
+
+                return sorted.map((doc) => (
                   <div
                     key={doc.id}
+                    draggable
+                    onDragStart={() => setDraggedDocId(doc.id)}
+                    onDragEnd={() => { setDraggedDocId(null); setDragOverFolderId(null); }}
                     className={`writer-doc-item ${activeDoc?.id === doc.id ? 'active' : ''}`}
                     onClick={() => loadDocumentIntoEditor(doc)}
                   >
@@ -1072,8 +1329,8 @@ export default function DocumentWriterView({
                       <Trash2 size={13} />
                     </button>
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
           </>
         ) : (
@@ -1164,6 +1421,17 @@ export default function DocumentWriterView({
                     {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'unsaved' ? 'Unsaved' : 'Saved'}
                   </span>
                   <span className="writer-meta-badge">{wordCount} words</span>
+                  <select
+                    className="writer-doc-folder-select"
+                    value={activeDoc.folder_id || ''}
+                    onChange={(e) => handleMoveDocToFolder(activeDoc.id, e.target.value || null)}
+                    title="Assign document to a folder"
+                  >
+                    <option value="">Unfiled</option>
+                    {folders.map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </select>
                   {activeDoc.obsidian_rel_path && (
                     <span className="writer-meta-badge" title={activeDoc.obsidian_rel_path}>
                       Markdown (.md)
@@ -1178,6 +1446,94 @@ export default function DocumentWriterView({
                     <span>Spellcheck On</span>
                   </span>
                 </div>
+                {(() => {
+                  const docTags = (() => {
+                    try {
+                      const parsed = JSON.parse(activeDoc.tags_json || '[]');
+                      return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+                    } catch {
+                      return [];
+                    }
+                  })();
+                  const updateTags = async (nextTags) => {
+                    try {
+                      const updated = await api.updateDocument(activeDoc.id, { tags: nextTags });
+                      if (updated) {
+                        setActiveDoc(updated);
+                        setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+                        api.getDocumentTags().then((tags) => {
+                          if (Array.isArray(tags)) setAllTagSuggestions(tags);
+                        }).catch(() => {});
+                      }
+                    } catch (err) {
+                      console.error('Failed to update document tags:', err);
+                    }
+                  };
+                  const commitTagInput = async (rawVal) => {
+                    const cleaned = String(rawVal || '').trim().replace(/^#+/, '').replace(/,+$/, '').trim();
+                    if (!cleaned) return;
+                    if (!docTags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
+                      await updateTags([...docTags, cleaned]);
+                    }
+                    setTagInput('');
+                  };
+                  return (
+                    <div className="writer-tags-bar">
+                      <Tag size={12} className="writer-tags-icon" />
+                      {docTags.map((tag) => (
+                        <span key={tag} className="writer-tag-chip">
+                          <span>#{tag}</span>
+                          <button
+                            type="button"
+                            className="writer-tag-remove"
+                            onClick={() => updateTags(docTags.filter((t) => t !== tag))}
+                            title={`Remove #${tag}`}
+                          >
+                            <X size={10} />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        type="text"
+                        className="writer-tag-input"
+                        list="writer-tag-suggestions"
+                        value={tagInput}
+                        placeholder="+ Add tag..."
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.endsWith(',')) {
+                            commitTagInput(val);
+                          } else {
+                            setTagInput(val);
+                          }
+                        }}
+                        onFocus={() => {
+                          if (allTagSuggestions.length === 0) {
+                            api.getDocumentTags().then((tags) => {
+                              if (Array.isArray(tags)) setAllTagSuggestions(tags);
+                            }).catch(() => {});
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitTagInput(tagInput);
+                          } else if (e.key === 'Backspace' && !tagInput && docTags.length > 0) {
+                            updateTags(docTags.slice(0, -1));
+                          }
+                        }}
+                      />
+                      <datalist id="writer-tag-suggestions">
+                        {allTagSuggestions
+                          .map((t) => (typeof t === 'string' ? t : t?.name))
+                          .filter((t) => t && !docTags.some((dt) => dt.toLowerCase() === t.toLowerCase()))
+                          .map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                      </datalist>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="writer-header-actions">

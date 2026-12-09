@@ -74,7 +74,6 @@ export default function SummaryView({
       }
     } else {
       if (genProvider === 'gemini') setGenModel('gemini-3.8-flash');
-      else if (genProvider === 'openai') setGenModel('gpt-4o-mini');
       else if (genProvider === 'lmstudio') setGenModel('qwen/qwen3.8-27b');
       else if (genProvider === 'ollama') setGenModel('gemma4:12b-mlx');
     }
@@ -194,7 +193,6 @@ export default function SummaryView({
             className="model-select"
           >
             <option value="gemini">Gemini</option>
-            <option value="openai">OpenAI</option>
             <option value="ollama">Ollama (Local)</option>
             <option value="lmstudio">LM Studio (Local)</option>
           </select>

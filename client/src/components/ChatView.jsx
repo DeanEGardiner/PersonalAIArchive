@@ -318,7 +318,6 @@ export default function ChatView({
   // Standard fallback models for each provider
   const defaultProviderModels = {
     gemini: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
-    openai: ['gpt-4o-mini', 'gpt-4o', 'o3-mini', 'gpt-4-turbo'],
     ollama: ['gemma4:12b-mlx', 'gemma:latest', 'qwen3.6:27b-mlx'],
     lmstudio: ['qwen/qwen3.8-27b', 'google/gemma-4-12b']
   };
@@ -413,7 +412,6 @@ export default function ChatView({
               }}
             >
               <option value="gemini">Google Gemini (Cloud)</option>
-              <option value="openai">OpenAI (ChatGPT)</option>
               <option value="ollama">Ollama (Local)</option>
               <option value="lmstudio">LM Studio (Local)</option>
             </select>

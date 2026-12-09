@@ -13,7 +13,8 @@ import {
   X,
   FileEdit,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Tag
 } from 'lucide-react';
 import { api } from '../api';
 import FormattedText from './FormattedText';
@@ -33,6 +34,8 @@ export default function ObsidianNotesView({
   const [isSearching, setIsSearching] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncToast, setSyncToast] = useState(null);
+  const [tagInput, setTagInput] = useState('');
+  const [allTagSuggestions, setAllTagSuggestions] = useState([]);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findMatchIndex, setFindMatchIndex] = useState(0);
@@ -433,67 +436,152 @@ export default function ObsidianNotesView({
           {selectedNote ? (
             <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
               {/* Note Header */}
-              <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
-                <div style={{ overflow: 'hidden' }}>
-                  <h3 style={{ fontSize: '17px', fontWeight: 600, color: '#fff', margin: '0 0 4px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {selectedNote.title}
-                  </h3>
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>Path: <code>{selectedNote.rel_path}</code></span>
-                    {selectedNote.created_at && (
-                      <span>· Created {new Date(selectedNote.created_at).toLocaleDateString()}</span>
+              <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-primary)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', width: '100%' }}>
+                  <div style={{ overflow: 'hidden', minWidth: 0 }}>
+                    <h3 style={{ fontSize: '17px', fontWeight: 600, color: '#fff', margin: '0 0 4px 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {selectedNote.title}
+                    </h3>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span>Path: <code>{selectedNote.rel_path}</code></span>
+                      {selectedNote.created_at && (
+                        <span>· Created {new Date(selectedNote.created_at).toLocaleDateString()}</span>
+                      )}
+                      {selectedNote.updated_at && (
+                        <span>· Synced {new Date(selectedNote.updated_at).toLocaleDateString()}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                    <button
+                      className={`btn-secondary ${showFindBar ? 'active' : ''}`}
+                      onClick={() => {
+                        if (showFindBar) {
+                          handleCloseFindBar();
+                        } else {
+                          setShowFindBar(true);
+                          setTimeout(() => findInputRef.current?.focus(), 0);
+                        }
+                      }}
+                      title="Find word or phrase in note (Cmd+F)"
+                      style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
+                    >
+                      <Search size={13} />
+                      <span>Find</span>
+                    </button>
+                    {onOpenInWriter && (
+                      <button
+                        className="btn-secondary"
+                        onClick={() => onOpenInWriter({
+                          title: selectedNote.title,
+                          contentMd: selectedNote.content || selectedNote.preview || '',
+                          obsidianRelPath: selectedNote.rel_path,
+                          tags: Array.isArray(selectedNote.tags) ? selectedNote.tags : [],
+                          mode: 'new'
+                        })}
+                        title="Open and edit this Obsidian note in Document Writer"
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
+                      >
+                        <FileEdit size={13} color="#22d3ee" />
+                        <span>Open in Writer</span>
+                      </button>
                     )}
-                    {selectedNote.updated_at && (
-                      <span>· Synced {new Date(selectedNote.updated_at).toLocaleDateString()}</span>
+                    {onInsertIntoComposer && (
+                      <button
+                        className="btn-secondary"
+                        onClick={() => onInsertIntoComposer(selectedNote.content || selectedNote.preview)}
+                        title="Insert this note's text into the active chat composer"
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
+                      >
+                        <Send size={13} color="var(--accent-primary)" />
+                        <span>Insert into Chat</span>
+                      </button>
                     )}
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
-                  <button
-                    className={`btn-secondary ${showFindBar ? 'active' : ''}`}
-                    onClick={() => {
-                      if (showFindBar) {
-                        handleCloseFindBar();
-                      } else {
-                        setShowFindBar(true);
-                        setTimeout(() => findInputRef.current?.focus(), 0);
+                {(() => {
+                  const noteTags = Array.isArray(selectedNote.tags) ? selectedNote.tags : [];
+                  const updateNoteTags = async (nextTags) => {
+                    try {
+                      const updated = await api.updateObsidianNoteTags(selectedNote.id, nextTags);
+                      if (updated) {
+                        setSelectedNote(updated);
+                        setNotes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)));
+                        api.getDocumentTags().then((tags) => {
+                          if (Array.isArray(tags)) setAllTagSuggestions(tags);
+                        }).catch(() => {});
                       }
-                    }}
-                    title="Find word or phrase in note (Cmd+F)"
-                    style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
-                  >
-                    <Search size={13} />
-                    <span>Find</span>
-                  </button>
-                  {onOpenInWriter && (
-                    <button
-                      className="btn-secondary"
-                      onClick={() => onOpenInWriter({
-                        title: selectedNote.title,
-                        contentMd: selectedNote.content || selectedNote.preview || '',
-                        obsidianRelPath: selectedNote.rel_path,
-                        mode: 'new'
-                      })}
-                      title="Open and edit this Obsidian note in Document Writer"
-                      style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
-                    >
-                      <FileEdit size={13} color="#22d3ee" />
-                      <span>Open in Writer</span>
-                    </button>
-                  )}
-                  {onInsertIntoComposer && (
-                    <button
-                      className="btn-secondary"
-                      onClick={() => onInsertIntoComposer(selectedNote.content || selectedNote.preview)}
-                      title="Insert this note's text into the active chat composer"
-                      style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', padding: '6px 12px' }}
-                    >
-                      <Send size={13} color="var(--accent-primary)" />
-                      <span>Insert into Chat</span>
-                    </button>
-                  )}
-                </div>
+                    } catch (err) {
+                      console.error('Failed to update Obsidian note tags:', err);
+                    }
+                  };
+                  const commitTagInput = async (rawVal) => {
+                    const cleaned = String(rawVal || '').trim().replace(/^#+/, '').replace(/,+$/, '').trim();
+                    if (!cleaned) return;
+                    if (!noteTags.some((t) => t.toLowerCase() === cleaned.toLowerCase())) {
+                      await updateNoteTags([...noteTags, cleaned]);
+                    }
+                    setTagInput('');
+                  };
+                  return (
+                    <div className="writer-tags-bar" style={{ width: '100%', marginTop: 0 }}>
+                      <Tag size={12} className="writer-tags-icon" />
+                      {noteTags.map((tag) => (
+                        <span key={tag} className="writer-tag-chip">
+                          <span>#{tag}</span>
+                          <button
+                            type="button"
+                            className="writer-tag-remove"
+                            onClick={() => updateNoteTags(noteTags.filter((t) => t !== tag))}
+                            title={`Remove #${tag}`}
+                          >
+                            <X size={10} />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        type="text"
+                        className="writer-tag-input"
+                        list="obsidian-tag-suggestions"
+                        value={tagInput}
+                        placeholder="+ Add tag..."
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.endsWith(',')) {
+                            commitTagInput(val);
+                          } else {
+                            setTagInput(val);
+                          }
+                        }}
+                        onFocus={() => {
+                          if (allTagSuggestions.length === 0) {
+                            api.getDocumentTags().then((tags) => {
+                              if (Array.isArray(tags)) setAllTagSuggestions(tags);
+                            }).catch(() => {});
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitTagInput(tagInput);
+                          } else if (e.key === 'Backspace' && !tagInput && noteTags.length > 0) {
+                            updateNoteTags(noteTags.slice(0, -1));
+                          }
+                        }}
+                      />
+                      <datalist id="obsidian-tag-suggestions">
+                        {allTagSuggestions
+                          .map((t) => (typeof t === 'string' ? t : t?.name))
+                          .filter((t) => t && !noteTags.some((nt) => nt.toLowerCase() === t.toLowerCase()))
+                          .map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                      </datalist>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Find in Note Bar */}

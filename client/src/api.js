@@ -274,6 +274,14 @@ export const api = {
     return request(`/api/obsidian/notes/${id}`);
   },
 
+  updateObsidianNoteTags(id, tags) {
+    return request(`/api/obsidian/notes/${encodeURIComponent(id)}/tags`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tags })
+    });
+  },
+
   // Database Backup & Restore
   previewBackup(formDataOrData) {
     if (formDataOrData instanceof FormData) {
@@ -321,11 +329,41 @@ export const api = {
     return request('/api/documents');
   },
 
-  createDocument({ title, contentMd, obsidianRelPath, createInitialVersion = true } = {}) {
+  createDocument({ title, contentMd, obsidianRelPath, tags = [], createInitialVersion = true } = {}) {
     return request('/api/documents', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, contentMd, obsidianRelPath, createInitialVersion })
+      body: JSON.stringify({ title, contentMd, obsidianRelPath, tags, createInitialVersion })
+    });
+  },
+
+  getDocumentTags() {
+    return request('/api/documents/tags');
+  },
+
+  getDocumentFolders() {
+    return request('/api/document-folders');
+  },
+
+  createDocumentFolder(name) {
+    return request('/api/document-folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+  },
+
+  renameDocumentFolder(id, name) {
+    return request(`/api/document-folders/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+  },
+
+  deleteDocumentFolder(id) {
+    return request(`/api/document-folders/${id}`, {
+      method: 'DELETE'
     });
   },
 
@@ -333,11 +371,11 @@ export const api = {
     return request(`/api/documents/${id}`);
   },
 
-  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian = false }) {
+  updateDocument(id, { title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, folderId, tags, syncToObsidian = false }) {
     return request(`/api/documents/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, syncToObsidian })
+      body: JSON.stringify({ title, contentMd, aiHighlightsJson, obsidianRelPath, exportToObsidian, folderId, tags, syncToObsidian })
     });
   },
 
@@ -466,5 +504,212 @@ export const api = {
         }
       }
     }
+  },
+
+  // Folders Mode Endpoints
+  getFolders() {
+    return request('/api/folders');
+  },
+
+  addFolder({ rootPath, name }) {
+    return request('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rootPath, name })
+    });
+  },
+
+  removeFolder(folderId) {
+    return request(`/api/folders/${folderId}`, { method: 'DELETE' });
+  },
+
+  refreshFolder(folderId) {
+    return request(`/api/folders/${folderId}/refresh`, { method: 'POST' });
+  },
+
+  getFolderFiles(folderId, q = '') {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+    return request(`/api/folders/${folderId}/files${qs}`);
+  },
+
+  searchFolder(folderId, q) {
+    return request(`/api/folders/${folderId}/search?q=${encodeURIComponent(q || '')}`);
+  },
+
+  getFolderFile(fileId) {
+    return request(`/api/folders/files/${fileId}`);
+  },
+
+  summarizeFolderFile(fileId, { provider = 'ollama' } = {}) {
+    return request(`/api/folders/files/${fileId}/summarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider })
+    });
+  },
+
+  getFolderQueries(folderId) {
+    return request(`/api/folders/${folderId}/queries`);
+  },
+
+  queryFolder(folderId, { question, scopeRelPath = null, provider = 'ollama' }) {
+    return request(`/api/folders/${folderId}/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, scopeRelPath, provider })
+    });
+  },
+
+  // Email Mode Endpoints
+  getEmailAccounts() {
+    return request('/api/email/accounts');
+  },
+
+  addEmailAccount(payload) {
+    return request('/api/email/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateEmailAccount(id, payload) {
+    return request(`/api/email/accounts/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  removeEmailAccount(id) {
+    return request(`/api/email/accounts/${id}`, { method: 'DELETE' });
+  },
+
+  testEmailConnection(payload) {
+    return request('/api/email/accounts/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  syncEmailAccount(id, { syncDays, mailboxScope } = {}) {
+    return request(`/api/email/accounts/${id}/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncDays, mailboxScope })
+    });
+  },
+
+  async syncEmailAccountStream(id, { syncDays, mailboxScope, abortSignal, onProgress, onDone, onError } = {}) {
+    const response = await fetch(`/api/email/accounts/${id}/sync-stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ syncDays, mailboxScope }),
+      signal: abortSignal
+    });
+    if (!response.ok) throw new Error(`Sync error: ${response.statusText}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const dataStr = line.slice(6).trim();
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (parsed.type === 'progress') onProgress?.(parsed);
+          else if (parsed.type === 'done') onDone?.(parsed);
+          else if (parsed.type === 'error') onError?.(parsed.error);
+        } catch (_) {}
+      }
+    }
+  },
+
+  getEmailEmbeddingStats(accountId) {
+    return request(`/api/email/accounts/${accountId}/embeddings`);
+  },
+
+  async backfillEmailEmbeddings(accountId, { abortSignal, onProgress, onDone, onError } = {}) {
+    const response = await fetch(`/api/email/accounts/${accountId}/embeddings/backfill`, {
+      method: 'POST',
+      signal: abortSignal
+    });
+    if (!response.ok) throw new Error(`Embedding backfill error: ${response.statusText}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const dataStr = line.slice(6).trim();
+        if (!dataStr) continue;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (parsed.type === 'progress') onProgress?.(parsed);
+          else if (parsed.type === 'done') onDone?.(parsed);
+          else if (parsed.type === 'error') onError?.(parsed.error);
+        } catch (_) {}
+      }
+    }
+  },
+
+  getEmailMailboxes(accountId) {
+    return request(`/api/email/accounts/${accountId}/mailboxes`);
+  },
+
+  getEmailMessages(accountId, { mailbox = '', q = '' } = {}) {
+    const params = new URLSearchParams();
+    if (mailbox) params.set('mailbox', mailbox);
+    if (q) params.set('q', q);
+    const qs = params.toString();
+    return request(`/api/email/accounts/${accountId}/messages${qs ? `?${qs}` : ''}`);
+  },
+
+  searchEmailAccount(accountId, q) {
+    return request(`/api/email/accounts/${accountId}/search?q=${encodeURIComponent(q || '')}`);
+  },
+
+  getEmailMessage(msgId) {
+    return request(`/api/email/messages/${msgId}`);
+  },
+
+  deleteEmailMessage(msgId) {
+    return request(`/api/email/messages/${msgId}`, { method: 'DELETE' });
+  },
+
+  summarizeEmailMessage(msgId, { provider = 'ollama' } = {}) {
+    return request(`/api/email/messages/${msgId}/summarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider })
+    });
+  },
+
+  getEmailQueries(accountId) {
+    return request(`/api/email/accounts/${accountId}/queries`);
+  },
+
+  queryEmailAccount(accountId, { question, mailbox = null, scopeMsgId = null, provider = 'ollama', deepScan = false }) {
+    return request(`/api/email/accounts/${accountId}/query`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, mailbox, scopeMsgId, provider, deepScan })
+    });
+  },
+
+  getEmailAttachmentUrl(msgId, fileName) {
+    return `/api/email/attachments/${encodeURIComponent(msgId)}/${encodeURIComponent(fileName)}`;
   }
 };

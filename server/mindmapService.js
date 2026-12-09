@@ -14,7 +14,7 @@ class MindMapService {
     const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (fmMatch) {
       const fm = fmMatch[1];
-      const tagsBlockMatch = fm.match(/(?:^|\n)\s*(?:tags?|categories)\s*:\s*([^\r\n]*)/i);
+      const tagsBlockMatch = fm.match(/(?:^|\n)[ \t]*(?:tags?|categories)[ \t]*:[ \t]*([^\r\n]*)/i);
       if (tagsBlockMatch) {
         const lineVal = tagsBlockMatch[1].trim();
         if (lineVal) {
@@ -71,14 +71,62 @@ class MindMapService {
   /**
    * Get all tags with their note counts across the entire Obsidian vault
    */
+  /**
+   * Parse tags_json + inline #tags for a Writer document
+   */
+  parseDocTags(doc) {
+    const tags = new Set();
+    if (doc && doc.tags_json) {
+      try {
+        const parsed = JSON.parse(doc.tags_json);
+        if (Array.isArray(parsed)) {
+          for (const t of parsed) {
+            const clean = String(t || '').trim().replace(/^#/, '');
+            if (clean) tags.add(clean);
+          }
+        }
+      } catch { /* ignore malformed tags_json */ }
+    }
+    for (const t of this.extractTags(doc?.content_md || '')) {
+      tags.add(t);
+    }
+    return Array.from(tags);
+  }
+
+  /**
+   * Load non-deleted Writer documents
+   */
+  getActiveDocuments() {
+    return db.prepare(`
+      SELECT id, title, substr(content_md, 1, 350) as preview, content_md, tags_json, export_to_obsidian, obsidian_rel_path, created_at, updated_at
+      FROM documents
+      WHERE is_deleted = 0
+      ORDER BY updated_at DESC
+    `).all();
+  }
+
   getAllVaultTags() {
-    const notes = db.prepare('SELECT id, content FROM obsidian_notes').all();
+    const notes = db.prepare('SELECT id, rel_path, content FROM obsidian_notes').all();
+    const noteTagsByPath = new Map();
     const tagCounts = {};
     for (const n of notes) {
-      for (const t of this.extractTags(n.content)) {
+      const tags = this.extractTags(n.content);
+      if (n.rel_path) noteTagsByPath.set(n.rel_path, new Set(tags));
+      for (const t of tags) {
         tagCounts[t] = (tagCounts[t] || 0) + 1;
       }
     }
+
+    const docs = this.getActiveDocuments();
+    for (const doc of docs) {
+      const docTags = this.parseDocTags(doc);
+      const existingSet = doc.obsidian_rel_path ? noteTagsByPath.get(doc.obsidian_rel_path) : null;
+      for (const t of docTags) {
+        if (existingSet && existingSet.has(t)) continue;
+        tagCounts[t] = (tagCounts[t] || 0) + 1;
+      }
+    }
+
     return Object.entries(tagCounts)
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count);
@@ -172,6 +220,7 @@ class MindMapService {
 
     const noteTagMap = new Map();
     const noteWikiMap = new Map();
+    const noteByRelPath = new Map();
     const globalTagCounts = new Map();
 
     for (const note of allNotes) {
@@ -179,9 +228,37 @@ class MindMapService {
       const wikilinks = this.extractWikilinks(note.content);
       noteTagMap.set(note.id, tags);
       noteWikiMap.set(note.id, wikilinks);
+      if (note.rel_path) noteByRelPath.set(note.rel_path, note);
 
       for (const t of tags) {
         globalTagCounts.set(t, (globalTagCounts.get(t) || 0) + 1);
+      }
+    }
+
+    const allDocs = this.getActiveDocuments();
+    const unlinkedDocs = [];
+    const docTagMap = new Map();
+
+    for (const doc of allDocs) {
+      const docTags = this.parseDocTags(doc);
+      const matchedNote = doc.obsidian_rel_path ? noteByRelPath.get(doc.obsidian_rel_path) : null;
+      if (matchedNote) {
+        const existingTags = noteTagMap.get(matchedNote.id) || [];
+        const existingSet = new Set(existingTags);
+        for (const t of docTags) {
+          if (!existingSet.has(t)) {
+            existingTags.push(t);
+            existingSet.add(t);
+            globalTagCounts.set(t, (globalTagCounts.get(t) || 0) + 1);
+          }
+        }
+        noteTagMap.set(matchedNote.id, existingTags);
+      } else {
+        unlinkedDocs.push(doc);
+        docTagMap.set(doc.id, docTags);
+        for (const t of docTags) {
+          globalTagCounts.set(t, (globalTagCounts.get(t) || 0) + 1);
+        }
       }
     }
 
@@ -217,12 +294,12 @@ class MindMapService {
       addNode({
         id: rootId,
         label: 'Knowledge Archive',
-        sublabel: `${allNotes.length} Notes · ${recentConvs.length} Active Dialogues`,
+        sublabel: `${allNotes.length + unlinkedDocs.length} Notes & Docs · ${recentConvs.length} Active Dialogues`,
         type: 'query',
         size: 36,
         color: '#a855f7',
         isRoot: true,
-        preview: 'Unified knowledge hub synthesizing Obsidian notes, tags, and AI Archive conversations.'
+        preview: 'Unified knowledge hub synthesizing Obsidian notes, Writer documents, tags, and AI Archive conversations.'
       });
 
       // Select top 8 most prominent tags
@@ -240,6 +317,25 @@ class MindMapService {
           preview: `Tag #${t.name} referenced across ${t.count} Obsidian notes.`
         });
         addLink(rootId, tagNodeId, 'root_tag', 2.5);
+
+        // Find up to 3 Writer documents containing this tag
+        const taggedDocs = unlinkedDocs.filter(d => (docTagMap.get(d.id) || []).includes(t.name)).slice(0, 3);
+        for (const doc of taggedDocs) {
+          const docNodeId = `doc:${doc.id}`;
+          const docTags = docTagMap.get(doc.id) || [];
+          addNode({
+            id: docNodeId,
+            label: doc.title || 'Untitled Document',
+            type: 'document',
+            documentId: doc.id,
+            date: doc.updated_at || doc.created_at,
+            size: 18,
+            color: '#10b981',
+            preview: doc.preview || 'Writer document.',
+            tags: docTags
+          });
+          addLink(tagNodeId, docNodeId, 'tag_note', 1.8);
+        }
 
         // Find up to 4 notes containing this tag
         const taggedNotes = allNotes.filter(n => (noteTagMap.get(n.id) || []).includes(t.name)).slice(0, 4);
@@ -359,11 +455,49 @@ class MindMapService {
         preview: `Obsidian tag #${tagName} linked to ${matchedTag.count} notes across your vault.`
       });
 
-      // 1st-Level Connections: ONLY notes that actually have this tag!
+      // 1st-Level Connections: ONLY notes & documents that actually have this tag!
       const taggedNotes = allNotes.filter(n => {
         const tags = noteTagMap.get(n.id) || [];
         return tags.some(t => norm(t) === queryNorm);
       });
+
+      const taggedDocs = unlinkedDocs.filter(d => {
+        const tags = docTagMap.get(d.id) || [];
+        return tags.some(t => norm(t) === queryNorm);
+      });
+
+      for (const doc of taggedDocs.slice(0, 12)) {
+        const docNodeId = `doc:${doc.id}`;
+        const docTags = docTagMap.get(doc.id) || [];
+        addNode({
+          id: docNodeId,
+          label: doc.title || 'Untitled Document',
+          type: 'document',
+          documentId: doc.id,
+          date: doc.updated_at || doc.created_at,
+          size: 20,
+          color: '#10b981',
+          preview: doc.preview || 'Writer document.',
+          tags: docTags
+        });
+        addLink(rootId, docNodeId, 'tag_note', 2.5);
+
+        for (const otherTag of docTags) {
+          if (norm(otherTag) === queryNorm) continue;
+          const otherTagNodeId = `tag:${otherTag}`;
+          addNode({
+            id: otherTagNodeId,
+            label: `#${otherTag}`,
+            type: 'tag',
+            tagName: otherTag,
+            count: globalTagCounts.get(otherTag) || 1,
+            size: 16,
+            color: '#38bdf8',
+            preview: `Co-occurring tag #${otherTag} on document "${doc.title || 'Untitled Document'}".`
+          });
+          addLink(docNodeId, otherTagNodeId, 'note_tag', 1.2);
+        }
+      }
 
       for (const note of taggedNotes.slice(0, 24)) {
         const noteNodeId = `note:${note.id}`;
@@ -547,6 +681,67 @@ class MindMapService {
 
     scoredNotes.sort((a, b) => b.score - a.score);
     const topScored = scoredNotes.slice(0, 16);
+
+    // Score Writer documents (not already represented by an Obsidian note)
+    const scoredDocs = [];
+    for (const doc of unlinkedDocs) {
+      let score = 0;
+      const lowerTitle = (doc.title || '').toLowerCase();
+      const lowerContent = (doc.content_md || '').toLowerCase();
+      const tags = docTagMap.get(doc.id) || [];
+
+      if (lowerTitle === lowerQuery) score += 30;
+      else if (lowerTitle.includes(lowerQuery)) score += 20;
+      if (lowerContent.includes(lowerQuery)) score += 15;
+
+      const matchingTags = tags.filter(t => norm(t) === queryNorm || t.toLowerCase() === lowerQuery);
+      if (matchingTags.length > 0) score += 25;
+
+      if (queryWords.length > 1 && !lowerTitle.includes(lowerQuery) && !lowerContent.includes(lowerQuery)) {
+        const allPresent = queryWords.every(w => lowerTitle.includes(w) || lowerContent.includes(w));
+        if (allPresent) score += 8;
+      } else if (queryWords.length === 1 && !lowerTitle.includes(lowerQuery) && !lowerContent.includes(lowerQuery)) {
+        if (lowerTitle.includes(queryWords[0])) score += 5;
+        else if (lowerContent.includes(queryWords[0])) score += 2;
+      }
+
+      if (score > 0) {
+        scoredDocs.push({ doc, score, tags });
+      }
+    }
+    scoredDocs.sort((a, b) => b.score - a.score);
+
+    for (const item of scoredDocs.slice(0, 10)) {
+      const doc = item.doc;
+      const docNodeId = `doc:${doc.id}`;
+      addNode({
+        id: docNodeId,
+        label: doc.title || 'Untitled Document',
+        type: 'document',
+        documentId: doc.id,
+        date: doc.updated_at || doc.created_at,
+        size: Math.min(24, 16 + Math.log2(item.score + 1) * 2),
+        color: '#10b981',
+        preview: doc.preview || 'Writer document.',
+        tags: item.tags
+      });
+      addLink(rootId, docNodeId, 'query_note', 2.0);
+
+      for (const t of item.tags) {
+        const tagNodeId = `tag:${t}`;
+        addNode({
+          id: tagNodeId,
+          label: `#${t}`,
+          type: 'tag',
+          tagName: t,
+          count: globalTagCounts.get(t) || 1,
+          size: 16,
+          color: '#06b6d4',
+          preview: `Tag #${t} attached to document "${doc.title || 'Untitled Document'}".`
+        });
+        addLink(docNodeId, tagNodeId, 'note_tag', 1.2);
+      }
+    }
 
     // 1st-Level Connections: Directly Matched Notes link to Root!
     for (const item of topScored) {

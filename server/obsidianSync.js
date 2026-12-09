@@ -394,7 +394,8 @@ ${s.summary_text}
         const targetPath = documentService.safeResolveInVault(vaultPath, relPath);
         trackedPaths.add(path.resolve(targetPath));
 
-        const dbContent = doc.content_md || '';
+        const docTags = documentService.parseTagsJson(doc.tags_json);
+        const dbContent = documentService.formatMarkdownWithTags(doc.content_md || '', docTags);
         const dbChecksum = documentService.computeChecksum(dbContent);
 
         if (fs.existsSync(targetPath)) {
@@ -421,12 +422,13 @@ ${s.summary_text}
                 });
               }
               const title = this.extractTitle(diskContent, path.basename(targetPath)) || doc.title;
+              const importedTags = documentService.extractTagsFromMarkdown(diskContent);
               const now = new Date().toISOString();
               db.prepare(`
                 UPDATE documents
-                SET title = ?, content_md = ?, obsidian_rel_path = ?, obsidian_checksum = ?, word_count = ?, updated_at = ?
+                SET title = ?, content_md = ?, obsidian_rel_path = ?, obsidian_checksum = ?, tags_json = ?, word_count = ?, updated_at = ?
                 WHERE id = ?
-              `).run(title, diskContent, relPath, diskChecksum, documentService.countWords(diskContent), now, doc.id);
+              `).run(title, diskContent, relPath, diskChecksum, JSON.stringify(importedTags), documentService.countWords(diskContent), now, doc.id);
 
               documentService.saveVersion(doc.id, {
                 label: 'Synced from Obsidian',
@@ -494,7 +496,7 @@ ${s.summary_text}
         FROM obsidian_notes
         ORDER BY created_at DESC
         LIMIT ?
-      `).all(limit);
+      `).all(limit).map((n) => this.attachNoteTags(n));
     }
 
     const rawQ = query.trim();
@@ -587,7 +589,7 @@ ${s.summary_text}
 
     const results = Array.from(notesMap.values());
     results.sort((a, b) => (b.searchScore || 0) - (a.searchScore || 0));
-    return results.slice(0, limit);
+    return results.slice(0, limit).map((n) => this.attachNoteTags(n));
   }
 
   chunkNoteContent(content, maxChunkChars = 1500, overlapChars = 200) {
@@ -846,6 +848,14 @@ ${s.summary_text}
     };
   }
 
+  attachNoteTags(note) {
+    if (!note) return null;
+    return {
+      ...note,
+      tags: documentService.extractTagsFromMarkdown(note.content || '')
+    };
+  }
+
   getNoteById(idOrPath) {
     if (!idOrPath) return null;
     const clean = String(idOrPath).trim();
@@ -853,23 +863,23 @@ ${s.summary_text}
 
     // 1. Direct ID match
     let note = db.prepare('SELECT * FROM obsidian_notes WHERE id = ?').get(cleanId);
-    if (note) return note;
+    if (note) return this.attachNoteTags(note);
 
     // 2. Relative Path match
     note = db.prepare('SELECT * FROM obsidian_notes WHERE rel_path = ?').get(clean);
-    if (note) return note;
+    if (note) return this.attachNoteTags(note);
     if (clean !== cleanId) {
       note = db.prepare('SELECT * FROM obsidian_notes WHERE rel_path = ?').get(cleanId);
-      if (note) return note;
+      if (note) return this.attachNoteTags(note);
     }
 
     // 3. File name match
     note = db.prepare('SELECT * FROM obsidian_notes WHERE file_name = ? OR file_name = ?').get(clean, clean + '.md');
-    if (note) return note;
+    if (note) return this.attachNoteTags(note);
 
     // 4. Title match
     note = db.prepare('SELECT * FROM obsidian_notes WHERE lower(title) = lower(?)').get(clean);
-    if (note) return note;
+    if (note) return this.attachNoteTags(note);
 
     // 5. Chunk Note match
     const chunkNote = db.prepare(`
@@ -877,7 +887,44 @@ ${s.summary_text}
       JOIN obsidian_chunks c ON c.note_id = n.id
       WHERE c.id = ?
     `).get(cleanId);
-    return chunkNote || null;
+    return this.attachNoteTags(chunkNote);
+  }
+
+  updateNoteTags(idOrPath, tags = []) {
+    const note = this.getNoteById(idOrPath);
+    if (!note) return null;
+
+    const cleanTags = documentService.normalizeTags(tags);
+    const nextContent = documentService.formatMarkdownWithTags(note.content || '', cleanTags);
+    const checksum = this.computeChecksum(nextContent);
+    const now = new Date().toISOString();
+    let mtimeMs = note.mtime_ms || Date.now();
+
+    const vaultPath = this.getVaultPath();
+    if (vaultPath && note.rel_path && this.validateVault(vaultPath).valid) {
+      const fullPath = path.resolve(vaultPath, note.rel_path);
+      if (fullPath.startsWith(path.resolve(vaultPath) + path.sep)) {
+        fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+        fs.writeFileSync(fullPath, nextContent, 'utf8');
+        mtimeMs = fs.statSync(fullPath).mtimeMs;
+      }
+    }
+
+    db.prepare(`
+      UPDATE obsidian_notes
+      SET content = ?, checksum = ?, mtime_ms = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextContent, checksum, mtimeMs, now, note.id);
+
+    if (note.rel_path) {
+      db.prepare(`
+        UPDATE documents
+        SET tags_json = ?, obsidian_checksum = ?, updated_at = ?
+        WHERE obsidian_rel_path = ? AND is_deleted = 0
+      `).run(JSON.stringify(cleanTags), checksum, now, note.rel_path);
+    }
+
+    return this.getNoteById(note.id);
   }
 
   getNoteByPath(relPath) {
