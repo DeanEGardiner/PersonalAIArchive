@@ -2,24 +2,23 @@
 
 > **A digital second brain and research companion for storing, classifying, and searching all your private and public AI interactions.**
 
-Personal AI Archive is a secure, local-first application providing complete data ownership for your AI chats. It connects with cloud AI providers (Google Gemini, OpenAI) and 100% offline local models (Ollama, LM Studio), automatically indexing every conversation with timestamps and metadata into a local SQLite FTS5 database.
+Personal AI Archive is a secure, local-first desktop and web application providing complete data ownership for your AI chats, documents, notes, local folders, and synced emails. It connects with Google Gemini and 100% offline local models (Ollama, LM Studio), indexing everything into a local SQLite database with FTS5 full-text search and vector embeddings.
 
 ---
 
 ## ✨ Key Features
 
-- **Multi-Provider AI Gateway**: Seamlessly switch between Google Gemini, OpenAI ChatGPT, and offline local models (Ollama `:11434`, LM Studio `:1234`) with real-time status indicators.
-- **Local SQLite & FTS5 Indexing**: All conversations are stored locally in an ACID-compliant SQLite database (`data/archive.db`) with sub-millisecond full-text search.
-- **Archive Memory & Context Injection**:
-  - `Latest Summaries`: Injects executive digests and category findings into ongoing prompts.
-  - `Selected Topics`: Interactive topic selection modal to ground models in specific subject domains.
-  - `Smart Keyword FTS`: Uses SQLite FTS5 to pull the most relevant past conversation turns into context.
-- **Google Search AI Grounding**: Execute real-time web queries directly from the chat interface, receiving structured AI overviews with clickable citations.
-- **Interactive Hyperlink Page Summarizer**: Hovering over any web link displays an on-demand pop-up to automatically scrape and summarize the target web page into the active chat.
-- **Automated Background AI Summarizer**: Periodically digests and classifies your archive into knowledge domains, generating Markdown notes with YAML frontmatter.
-- **Data Portability (Obsidian Vault & JSON)**:
-  - **Obsidian Vault (.zip)**: One-click streaming download of a complete Markdown vault organized into `Summaries/` and `Conversations/`, complete with Obsidian internal wikilinks and tags.
-  - **JSON Backup**: Raw relational database snapshot for complete portability.
+- **Multi-Provider AI Gateway & Multimodal Vision**: Switch between Google Gemini and offline local models (Ollama `:11434`, LM Studio `:1234/v1`) with live health indicators and image attachment support across Gemini, LM Studio, and Ollama.
+- **Document Writer**: TipTap 3 WYSIWYG & raw Markdown editor featuring folder organization and sorting, document tags with autocomplete, AI writing assistant (Edit, Refine, Review, Update), version history & diffing, spellcheck, `.docx` export, and opt-in two-way Obsidian sync.
+- **Two-Way Obsidian Vault Sync & Tags Bar**: Incremental `mtime` + SHA-256 vault sync with FTS5 search (`obsidian_notes_fts`), editable full-width tags bar writing YAML `tags:` frontmatter directly to `.md` files, and one-click **Open in Writer** / **Insert into Chat**.
+- **Interactive Knowledge Mind Map**: Force-directed graph linking Obsidian notes, Writer documents (including unsynced documents), `#tags`, `[[wikilinks]]`, conversations, and digests.
+- **Local Folders & IMAP Email Archive**:
+  - **Local Folders**: Index local directories (`folder_files_fts`), preview files, and run AI Q&A over folder contents.
+  - **Email Archive**: Read-only IMAP mailbox sync (`email_messages_fts` + vector embeddings), attachment extraction, hover-delete on synced copies, AI summarization, and **Ask Email** hybrid search Q&A.
+- **Hybrid FTS5 + Vector Search**: Combines SQLite FTS5 lexical matching with cosine-similarity vector embeddings for accurate local retrieval across conversations, notes, and emails.
+- **Google Search AI Grounding & Hyperlink Hover Summarizer**: Execute real-time grounded web queries with citations, or hover over any link in chat to scrape and summarize the page.
+- **Automated Intelligence Digest**: Incremental or full-archive topic categorization and executive digests with optional **Private AI Only** enforcement.
+- **Data Portability & Native macOS App**: One-click Obsidian Vault (`.zip`) export, JSON database backup/restore (Merge or Replace), and standalone Apple Silicon / Intel macOS `.dmg` packaging via Electron.
 
 ---
 
@@ -28,26 +27,29 @@ Personal AI Archive is a secure, local-first application providing complete data
 ### Unified Chat Workspace
 ![Unified Chat Workspace](docs_screenshots/01_chat_workspace.png)
 
-### Archive Memory & Retrieval Modes
-![Archive Memory Retrieval Modes](docs_screenshots/02_archive_memory_context.png)
+### Document Writer (Folders, Tags & AI Assistant)
+![Document Writer](docs_screenshots/02_document_writer.png)
 
-### Topic Selection Modal
-![Topic Selection Modal](docs_screenshots/03_topic_selection_modal.png)
+### Obsidian Notes Explorer & Tags Bar
+![Obsidian Notes Explorer](docs_screenshots/03_obsidian_notes_explorer.png)
 
-### Google Search AI Dialog
-![Google Search AI Modal](docs_screenshots/04_google_search_modal.png)
+### Knowledge Mind Map
+![Knowledge Mind Map](docs_screenshots/04_knowledge_mind_map.png)
 
-### Interactive Hyperlink Hover Summarizer
-![Hyperlink Hover Summarizer](docs_screenshots/05_hyperlink_hover_summarizer.png)
+### Local Folders Explorer
+![Local Folders Explorer](docs_screenshots/05_local_folders.png)
+
+### Email Archive & Ask Email AI
+![Email Archive](docs_screenshots/06_email_archive.png)
 
 ### Archive Explorer & Full-Text Search
-![Archive Explorer](docs_screenshots/06_archive_explorer.png)
+![Archive Explorer](docs_screenshots/07_archive_explorer.png)
 
 ### Intelligence Dashboard & Topic Categorization
-![Intelligence Dashboard](docs_screenshots/07_intelligence_digest.png)
+![Intelligence Dashboard](docs_screenshots/08_intelligence_digest.png)
 
 ### Settings & Provider Endpoints
-![Settings Modal](docs_screenshots/08_settings_modal.png)
+![Settings Modal](docs_screenshots/09_settings_modal.png)
 
 ---
 
@@ -79,6 +81,10 @@ npm run server
 
 # Terminal 2: Start Frontend Dev Server (runs on http://localhost:5173)
 npm run client
+
+# Or launch the Electron desktop app / package macOS DMG
+npm run electron
+npm run pack:mac
 ```
 
 Navigate to [http://localhost:5173](http://localhost:5173) in your browser.
