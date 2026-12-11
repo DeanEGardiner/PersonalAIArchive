@@ -6,22 +6,44 @@ This document outlines the complete system architecture, component breakdown, ke
 
 ## 1. System Outline & Component Hierarchy
 
-The application is structured into four primary layers designed for high modularity, offline-first reliability, cost control, strict privacy isolation, and multi-provider AI communication.
+The application is structured into four primary layers designed for high modularity, offline-first reliability, strict privacy isolation, and multi-provider AI communication.
 
 ```
 Personal AI Archive
-├── 1. Presentation Layer (Frontend UI - React 19 + Vite @ Port 5173)
+├── 1. Presentation Layer (Frontend UI - React 19 + Vite 8 @ Port 5173)
 │   ├── Chat Workspace (ChatView.jsx)
 │   │   ├── Multi-Mode Triple Action Composer (Standard Post, Archive AI Analysis, Google Search AI)
 │   │   ├── Real-time SSE Token Streaming with live optimistic message updates
 │   │   ├── Instant Stop Generation button with server-side AbortController signal
-│   │   ├── Multimodal Attachment Bar (Image preview, upload, drag-and-drop)
+│   │   ├── Multimodal Attachment Bar (Image preview, upload, drag-and-drop for Gemini, LM Studio & Ollama)
 │   │   └── Dynamic Source Cards & Citations (Domain badges, external link cards)
+│   ├── Document Writer (DocumentWriterView.jsx)
+│   │   ├── TipTap 3 WYSIWYG Markdown Editor & Raw Markdown Toggle
+│   │   ├── Folder Organization & Sorting (document_folders, drag-and-drop assignment)
+│   │   ├── Document Tags Bar (tags_json chips, comma/Enter entry, autocomplete, Obsidian YAML sync)
+│   │   ├── AI Writing Assistant (Edit, Refine, Review, Update via streaming SSE)
+│   │   ├── Version History & Diff Viewer (document_versions snapshots & restore)
+│   │   ├── Find/Replace Bar, Spellcheck & .docx Export
+│   │   └── Opt-in Two-Way Obsidian Sync toggle per document
 │   ├── Obsidian Notes Explorer (ObsidianNotesView.jsx)
 │   │   ├── Live Vault Sync Status indicator & manual "Sync Vault Now" trigger
 │   │   ├── Debounced Full-Text Search across imported vault notes (obsidian_notes_fts)
-│   │   ├── Note Inspector (Metadata, path, timestamps, preview)
-│   │   └── Context Insertion Actions (Insert into composer, start dedicated chat with note)
+│   │   ├── Full-Width Tags Bar (edits YAML frontmatter on disk, DB & linked Writer docs)
+│   │   ├── Note Inspector (Metadata, path, timestamps, Find in Note)
+│   │   └── Context Actions (Open in Writer, Insert into Chat)
+│   ├── Knowledge Mind Map (MindMapView.jsx)
+│   │   ├── Interactive Force-Directed Graph (Global, Tag-Centered, and Query-Centered modes)
+│   │   ├── Unified Nodes (Obsidian Notes, Writer Documents incl. unsynced, #Tags, [[Wikilinks]], AI Conversations, Digests)
+│   │   └── Direct Navigation (Open in Vault Reader, Open in Document Writer, Open in Chat, Ask AI)
+│   ├── Local Folders Explorer (FoldersView.jsx)
+│   │   ├── Local Directory Indexing (indexed_folders, folder_files, folder_files_fts)
+│   │   ├── File Search & Content Preview
+│   │   └── Ask Folder AI Q&A (folder_queries) & Send to Writer
+│   ├── Email Archive & AI Analyst (EmailView.jsx)
+│   │   ├── IMAP Mailbox Sync (email_accounts, email_messages, email_messages_fts, email_embeddings)
+│   │   ├── Full-Text Search, Attachment Download, & Hover-Delete on Synced Messages
+│   │   ├── AI Email Summarization & Send to Writer
+│   │   └── Ask Email Hybrid FTS5 + Vector Embedding Q&A (email_queries)
 │   ├── Archive Explorer (ArchiveView.jsx)
 │   │   ├── Chronological conversation timeline with provider/model filtering
 │   │   ├── Full-Text Search across historical turns (messages_fts)
@@ -30,70 +52,83 @@ Personal AI Archive
 │   │   ├── Topic categorization cards & recommendation badges
 │   │   ├── Global Executive Archive Digest viewer
 │   │   └── Summarization Trigger (Incremental vs. Full Re-run with private AI enforcement)
-│   ├── Settings Modal (SettingsModal.jsx)
-│   │   ├── Provider API Keys (Gemini, OpenAI) with secure masking (••••<last4>)
-│   │   ├── Local Provider Base URLs (Ollama default :11434, LM Studio default :1234/v1)
+│   ├── Settings & Portability Modals (SettingsModal.jsx, RestoreModal.jsx)
+│   │   ├── Gemini API Key (masked as ••••<last4>), Ollama (:11434) & LM Studio (:1234/v1) Base URLs
+│   │   ├── Embedding Provider configuration (default: LM Studio)
 │   │   ├── Obsidian Vault path configuration with debounced validation
-│   │   └── Privacy Enforcement Toggle ("Use only private AI for summarization")
-│   ├── Interactive Hyperlink Summarizer (FormattedText.jsx)
-│   │   └── Hover pop-up tooltip: "Please provide an AI summary of this page"
-│   └── Data Portability Hub
-│       └── One-click streaming Obsidian Vault (.zip) export & complete JSON database backup
+│   │   ├── IMAP Email Account management
+│   │   ├── Privacy Enforcement Toggle ("Use only private AI for summarization")
+│   │   └── One-click Obsidian Vault (.zip) export & JSON database backup/restore
+│   └── Interactive Hyperlink Summarizer (FormattedText.jsx)
+│       └── Hover pop-up tooltip: "Please provide an AI summary of this page"
 │
 ├── 2. Core Service Layer (Application Engine - Node.js Express @ Port 3002)
-│   ├── Security & Host Binding
+│   ├── Security & Host Binding (index.js)
 │   │   ├── Strict localhost isolation (bound exclusively to 127.0.0.1)
 │   │   ├── Origin-restricted CORS middleware (localhost / 127.0.0.1 origins only)
 │   │   └── API Key Masking Engine (GET /api/settings masks secrets; POST ignores masked values)
 │   ├── Central Configuration Module (config.js)
-│   │   ├── Unified model defaults, fallback model lists, and provider URL normalization
-│   │   └── Conversation history token/turn budget management (12 turns / 4,000 chars)
+│   │   ├── Unified model defaults, fallback lists, and provider URL normalization
+│   │   └── Conversation history turn/char budget management (12 turns / 4,000 chars)
 │   ├── Model Provider Router (providers.js)
-│   │   ├── Unified streaming interface (streamChat, analyzeArchiveKnowledge, googleSearchAI)
+│   │   ├── Unified streaming interface (streamChat, analyzeArchiveKnowledge, googleSearchAI, summarizeURL)
+│   │   ├── Multimodal image encoding (fileToBase64 / fileToGenerativePart) for Gemini, LM Studio & Ollama
 │   │   ├── Live System Date & Time Anchor injection into model system prompts
 │   │   ├── Provider Health Probing with 10-minute memory cache for Gemini model list
 │   │   ├── Robust chunk-buffered line parsing for Ollama NDJSON streams
-│   │   └── LM Studio json_schema constraint support with fallback
+│   │   └── LM Studio json_schema constraint support with automatic retry fallback
+│   ├── Hybrid Search & Vector Embeddings (hybridSearch.js, embeddingService.js)
+│   │   ├── Combines SQLite FTS5 lexical matching with cosine-similarity vector embeddings
+│   │   └── Indexes messages, summaries, Obsidian notes/chunks, digests, and emails
 │   ├── Two-Way Obsidian Vault Sync Engine (obsidianSync.js)
 │   │   ├── Vault partition isolation: imports notes outside "AI Archive/"; exports to "AI Archive/"
 │   │   ├── Incremental change detection via filesystem mtime and SHA-256 checksums
+│   │   ├── Two-way sync for Writer documents (incl. YAML tags: frontmatter) & live updateNoteTags
 │   │   └── Transactional database upsert with automatic FTS5 trigger synchronization
-│   ├── Summarization & Topic Extraction Pipeline (summarizer.js)
-│   │   ├── Strict private AI enforcement (rejects cloud routing when enabled)
-│   │   ├── Deduplication engine: upserts active summaries and soft-deletes superseded records
-│   │   └── Dual persistence: writes both SQLite rows and Markdown notes on disk
-│   └── Unified Post & Streaming API (index.js)
-│       └── Server-Sent Events (SSE) streaming pipeline on /api/conversations/:id/posts
+│   ├── Document Writer & Export Services (documentService.js, docxExporter.js)
+│   │   ├── Document CRUD, folder organization, version snapshots, and tag normalization/frontmatter sync
+│   │   └── Native .docx document export
+│   ├── Knowledge Graph Engine (mindmapService.js)
+│   │   └── Builds Global, Tag-Centered, and Query-Centered graphs across Notes, Writer Docs, Tags & Chats
+│   ├── Local Folder & Email Services (folderService.js, emailService.js)
+│   │   ├── Recursive local folder indexing, FTS5 search, and folder Q&A
+│   │   └── IMAP sync, attachment text extraction, hybrid-search Ask Email, and soft-delete
+│   └── Summarization & Topic Extraction Pipeline (summarizer.js)
+│       ├── Strict private AI enforcement (rejects cloud routing when enabled)
+│       ├── Deduplication engine: upserts active summaries and soft-deletes superseded records
+│       └── Dual persistence: writes both SQLite rows and Markdown notes on disk
 │
-├── 3. Data & Storage Layer (Local Persistence & Security)
+├── 3. Data & Storage Layer (Local Persistence & Security - db.js)
 │   ├── SQLite Embedded Database (data/archive.db via better-sqlite3 with WAL mode)
-│   ├── Versioned Migration Engine (PRAGMA user_version tracking migrations 1, 2, 3)
-│   ├── Performance Indexes (messages(conv_id, ts), messages(ts), attachments(msg_id), etc.)
-│   ├── External-Content FTS5 Virtual Tables (messages_fts and obsidian_notes_fts)
-│   │   └── Automatic SQLite database triggers (ai, ad, au) on messages & obsidian_notes
-│   ├── Local Summaries Vault (data/summaries/*.md generated digest notes with YAML frontmatter)
-│   ├── Local Media Store (data/media/ for image attachments with Vite proxy integration)
-│   └── Portable Backup Handler (Streaming dynamic Obsidian Vault .zip via archiver)
+│   ├── Versioned Migration Engine (PRAGMA user_version = 17)
+│   ├── Performance B-Tree Indexes across conversations, messages, attachments, documents & emails
+│   ├── FTS5 Virtual Tables (messages_fts, obsidian_notes_fts, folder_files_fts, email_messages_fts)
+│   ├── Vector Embedding Tables (message, summary, obsidian_note, obsidian_chunk, digest, email)
+│   ├── Local Summaries Vault (data/summaries/*.md), Media Store (data/media/), Email Attachments (data/email_attachments/)
+│   └── Portable Backup Handler (Streaming dynamic Obsidian Vault .zip via archiver & JSON export/restore)
 │
 └── 4. AI Provider Integration Layer (Adapters)
     ├── Google Gemini Adapter (@google/genai SDK, gemini-3.8-flash, live web search grounding)
-    ├── OpenAI Adapter (openai SDK, gpt-4o-mini, gpt-4o, o3-mini)
-    ├── Ollama Adapter (Local offline REST API on default port 11434 with format: 'json')
-    └── LM Studio Adapter (Local OpenAI-compatible API on default port 1234 with json_schema)
+    ├── Ollama Adapter (Local offline REST API on default port 11434 with multimodal images & format: 'json')
+    └── LM Studio Adapter (Local OpenAI-compatible API on default port 1234/v1 with image_url vision & json_schema)
 ```
 
 ---
 
 ## 2. Storage, Synchronization & Data Schema Design
 
-### Storage Architecture: SQLite with External-Content FTS5 + Local Blob Store
+### Storage Architecture: SQLite with FTS5, Vector Embeddings & Local Blob Stores
 - **Single Source of Truth**: All structured data resides in a local `archive.db` using `better-sqlite3` with Write-Ahead Logging (`WAL`) enabled for fast concurrent reads and atomic writes.
-- **Versioned Migrations**: Managed via `PRAGMA user_version`. Schema enhancements, indexes, and virtual tables run incrementally on startup.
-- **External-Content Full-Text Search (FTS5)**:
-  - `messages_fts` references `messages(rowid)` without duplicating text storage on disk.
-  - `obsidian_notes_fts` references `obsidian_notes(rowid)` indexing `title`, `content`, and `rel_path`.
-  - Database triggers (`AFTER INSERT`, `AFTER DELETE`, `AFTER UPDATE`) synchronize the FTS indexes automatically upon any table modification.
-- **Local Blob Store**: Binary image uploads are written to `data/media/` and served by Express at `/media/`. The client dev server proxies `/media` directly to the backend.
+- **Versioned Migrations**: Managed via `PRAGMA user_version` (currently at version **17**). Schema enhancements, indexes, embedding tables, and virtual tables run incrementally on startup.
+- **Full-Text Search (FTS5)**:
+  - `messages_fts` and `obsidian_notes_fts` use external-content indexing with SQLite `AFTER INSERT`, `AFTER DELETE`, and `AFTER UPDATE` triggers.
+  - `folder_files_fts` indexes local folder files (`folder_files`).
+  - `email_messages_fts` indexes synced email subjects, senders, recipients, bodies, and extracted attachment text.
+- **Vector Embeddings**: Stored as local embedding blobs/records in `message_embeddings`, `summary_embeddings`, `obsidian_note_embeddings`, `obsidian_chunk_embeddings`, `digest_embeddings`, and `email_embeddings` for hybrid lexical + semantic retrieval.
+- **Local Blob Stores**:
+  - `data/media/`: Uploaded chat image attachments served by Express at `/media/`.
+  - `data/email_attachments/`: Extracted email attachments served via `/api/email/attachments/:msgId/:fileName`.
+  - `data/summaries/`: Local Markdown copies of generated executive and topic digests.
 
 ### Two-Way Obsidian Vault Synchronization Architecture
 
@@ -106,22 +141,21 @@ Obsidian Vault Root (<VaultPath>/)
 ├── Daily/                 │  - Scans markdown files OUTSIDE "AI Archive/"
 └── Any_Other_Folder/    ──┘  - Skips unchanged files via mtime & SHA-256 checks
                               - Upserts into obsidian_notes & obsidian_notes_fts
-                              - Never modified or deleted by the export process
+                              - Extracts YAML frontmatter & inline #tags
 ├── AI Archive/          ──┐
 │   ├── Conversations/     │  EXPORT DIRECTION (DB -> Vault)
-│   └── Summaries/       ──┘  - Writes timestamped markdown exports with YAML frontmatter
+│   ├── Summaries/         │  - Writes timestamped markdown exports with YAML frontmatter
+│   └── Documents/       ──┘  - Syncs opted-in Writer documents (export_to_obsidian = 1) with YAML tags:
                               - Ignored by the import scanner to prevent feedback loops
 ```
 
 1. **Vault Partitioning & Boundary Isolation**:
    - Folders ignored during import: `AI Archive/`, `.obsidian`, `.trash`, `.git`, `attachments`, `node_modules`.
-   - The export process writes **exclusively** to `<Vault>/AI Archive/`. It will **never** overwrite, rename, or touch user notes in other folders.
+   - The export process writes **exclusively** to `<Vault>/AI Archive/`. User notes in other folders are only updated when the user explicitly edits tags via the Obsidian Notes tags bar (`PATCH /api/obsidian/notes/:id/tags`).
 2. **Incremental High-Speed Sync**:
-   - Compares disk file `mtime` with `mtime_ms` stored in SQLite. If unchanged, file reads and hashing are skipped entirely.
+   - Compares disk file `mtime` with `mtime_ms` stored in SQLite. If unchanged, file reads and hashing are skipped.
    - If `mtime` changed, computes the SHA-256 hash. If content matches, only the timestamp is updated.
-   - All DB operations execute within a single atomic `db.transaction`.
-3. **Triggered FTS Indexing**:
-   - Because `obsidian_notes_fts` uses external content and SQLite triggers, note insertions and edits automatically update search rankings without manual application SQL statements.
+   - All DB operations execute within an atomic `db.transaction`.
 
 ---
 
@@ -132,18 +166,22 @@ erDiagram
     CONVERSATIONS ||--o{ MESSAGES : contains
     MESSAGES ||--o{ ATTACHMENTS : attaches
     CATEGORIES ||--o{ ARCHIVE_SUMMARIES : summarizes
-    OBSIDIAN_NOTES ||--|| OBSIDIAN_NOTES_FTS : indexes_into
-    MESSAGES ||--|| MESSAGES_FTS : indexes_into
+    OBSIDIAN_NOTES ||--o{ OBSIDIAN_CHUNKS : chunks_into
+    DOCUMENT_FOLDERS ||--o{ DOCUMENTS : organizes
+    DOCUMENTS ||--o{ DOCUMENT_VERSIONS : snapshots
+    INDEXED_FOLDERS ||--o{ FOLDER_FILES : indexes
+    INDEXED_FOLDERS ||--o{ FOLDER_QUERIES : logs
+    EMAIL_ACCOUNTS ||--o{ EMAIL_MESSAGES : syncs
 
     CONVERSATIONS {
         string id PK
         string title
         timestamp created_at
         timestamp updated_at
-        string device_id
         boolean is_deleted
         string default_provider
         string default_model
+        boolean export_to_obsidian
     }
 
     MESSAGES {
@@ -154,8 +192,6 @@ erDiagram
         text content
         string status
         timestamp timestamp
-        timestamp updated_at
-        string device_id
         boolean is_deleted
         string provider
         string model
@@ -169,33 +205,38 @@ erDiagram
         string file_path
         string mime_type
         integer file_size
-        string checksum
-        timestamp created_at
+    }
+
+    DOCUMENTS {
+        string id PK
+        string title
+        text content_md
+        string folder_id FK
+        text tags_json
+        boolean export_to_obsidian
+        string obsidian_rel_path
+        string obsidian_checksum
+        string current_version_id
+        integer word_count
         timestamp updated_at
         boolean is_deleted
     }
 
-    CATEGORIES {
+    DOCUMENT_FOLDERS {
         string id PK
         string name
-        text description
         timestamp created_at
         timestamp updated_at
-        string device_id
-        boolean is_deleted
     }
 
-    ARCHIVE_SUMMARIES {
+    DOCUMENT_VERSIONS {
         string id PK
-        string category_id FK
-        text summary_text
-        timestamp coverage_start
-        timestamp coverage_end
+        string document_id FK
+        integer version_number
+        string label
+        text content_md
+        string author_type
         timestamp created_at
-        timestamp updated_at
-        string device_id
-        boolean is_deleted
-        string summary_type
     }
 
     OBSIDIAN_NOTES {
@@ -206,8 +247,48 @@ erDiagram
         text content
         string checksum
         integer mtime_ms
-        timestamp created_at
         timestamp updated_at
+    }
+
+    EMAIL_ACCOUNTS {
+        string id PK
+        string email
+        string imap_host
+        integer imap_port
+        string status
+        timestamp last_sync_at
+    }
+
+    EMAIL_MESSAGES {
+        string id PK
+        string account_id FK
+        string mailbox
+        string subject
+        string from_addr
+        string to_addr
+        string date_iso
+        text body_text
+        text attachments_json
+        text attachment_text
+        text summary_md
+        boolean is_deleted
+    }
+
+    INDEXED_FOLDERS {
+        string id PK
+        string folder_path
+        string name
+        integer file_count
+        timestamp last_indexed_at
+    }
+
+    FOLDER_FILES {
+        string id PK
+        string folder_id FK
+        string rel_path
+        string file_name
+        text content_text
+        integer mtime_ms
     }
 
     SETTINGS {
@@ -221,7 +302,7 @@ erDiagram
 
 ## 3. Key Processes & Execution Flows
 
-### Process 1: Unified Multi-Mode Posting & Real-Time SSE Streaming
+### Process 1: Unified Multi-Mode Posting & Multimodal SSE Streaming
 
 The unified posting flow merges standard messages, archive knowledge synthesis, and live web search into a single streaming endpoint (`/api/conversations/:id/posts?stream=true`).
 
@@ -238,7 +319,7 @@ sequenceDiagram
     User->>UI: Types inquiry, attaches image, selects Mode (Standard / AI Analysis / Google Search)
     UI->>API: streamPost(convId, { content, mode, provider, model, attachment })
     API->>Server: POST /api/conversations/:id/posts?stream=true
-    Server->>DB: Persist User Message (timestamp = now)
+    Server->>DB: Persist User Message & Attachment (timestamp = now)
     Server-->>API: SSE event: init { userMessage, conversationId }
     UI->>UI: Render user bubble optimistically
 
@@ -247,9 +328,9 @@ sequenceDiagram
         API-->>UI: Complete turn
     else Mode == "ai_analysis"
         Server->>DB: Query 12 multi-turn history messages with timestamps
-        Server->>DB: Query messages_fts & obsidian_notes_fts for keyword matches
-        Server->>DB: Query latest 3 category/global summaries
-        Server->>Provider: analyzeArchiveKnowledge({ userPost, postTimestamp, archiveContext, conversationHistory, ... })
+        Server->>DB: Hybrid Search (FTS5 + Vector Embeddings) across archive & Obsidian notes
+        Server->>Provider: analyzeArchiveKnowledge({ userPost, archiveContext, conversationHistory, images, ... })
+        Note over Provider: Encodes images as inlineData (Gemini), image_url base64 (LM Studio), or images[] (Ollama)
         loop Token Streaming
             Provider-->>Server: chunk (token delta)
             Server-->>API: SSE event: chunk { text: delta }
@@ -324,11 +405,13 @@ sequenceDiagram
     end
 
     rect rgb(35, 20, 45)
-    Note over Engine,Vault: Step 2: Export Conversations & Summaries (DB -> Vault)
+    Note over Engine,Vault: Step 2: Export Conversations, Summaries & Writer Docs (DB -> Vault)
     Engine->>DB: Query active conversations & messages
     Engine->>Vault: Write <Vault>/AI Archive/Conversations/YYYY-MM-DD_Title_id.md
     Engine->>DB: Query active archive summaries & categories
     Engine->>Vault: Write <Vault>/AI Archive/Summaries/Category_Name.md & Global_Archive_Digest.md
+    Engine->>DB: Query opted-in Writer documents (export_to_obsidian = 1)
+    Engine->>Vault: Sync <Vault>/AI Archive/Documents/*.md with YAML tags: frontmatter
     end
 
     Engine->>DB: Update 'obsidian_last_sync' setting
@@ -344,7 +427,7 @@ sequenceDiagram
 flowchart TD
     Start([User triggers 'Generate AI Digest']) --> CheckPrivacy{Settings: 'Use Only Private AI' enabled?}
     CheckPrivacy -->|Yes| EnforceLocal[Restrict provider to local: Ollama or LM Studio]
-    CheckPrivacy -->|No| AllowAll[Allow configured provider: Gemini, OpenAI, Ollama, LM Studio]
+    CheckPrivacy -->|No| AllowAll[Allow configured provider: Gemini, Ollama, LM Studio]
 
     EnforceLocal --> SelectMode{Mode: Incremental vs Full Re-run}
     AllowAll --> SelectMode
@@ -359,12 +442,10 @@ flowchart TD
     BuildArchiveText --> ProviderDispatch{Provider}
     ProviderDispatch -->|Ollama| OllamaFormat[Set format: 'json']
     ProviderDispatch -->|LM Studio| LMStudioFormat["Set response_format: { type: 'json_schema', ... }"]
-    ProviderDispatch -->|OpenAI| OpenAIFormat["Set response_format: { type: 'json_object' }"]
     ProviderDispatch -->|Gemini| GeminiFormat[Set responseMimeType: 'application/json']
 
     OllamaFormat --> ExecuteAI[Execute Model Inference & Stream Tokens]
     LMStudioFormat --> ExecuteAI
-    OpenAIFormat --> ExecuteAI
     GeminiFormat --> ExecuteAI
 
     ExecuteAI --> CleanJSON[Strip reasoning/think tags & extract outer JSON object]
@@ -377,14 +458,37 @@ flowchart TD
 ```
 
 #### Privacy & Resilience Highlights
-1. **Privacy Mode Enforcement**: If `only_private_ai_summarization` is true, attempts to route to Gemini or OpenAI throw a hard error.
+1. **Privacy Mode Enforcement**: If `only_private_ai_summarization` is true, attempts to route to Gemini throw a hard error.
 2. **Deduplication**: Superseded summaries are soft-deleted (`is_deleted = 1`), preventing infinite row growth while preserving audit history.
 3. **LM Studio Schema Handling**: Uses `json_schema` constraint compliant with LM Studio v0.3+, with automatic retry fallback if a model does not support grammar enforcement.
-4. **Reasoning Extraction**: Cleanly strips internal `<think>...</think>` tags emitted by models like Qwen 2.5/3.6 or DeepSeek-R1.
+4. **Reasoning Extraction**: Cleanly strips internal `<think>...</think>` tags emitted by models like Qwen or DeepSeek-R1.
 
 ---
 
-### Process 4: Interactive Hyperlink Hover Summarization
+### Process 4: Document Tags, Obsidian Notes & Knowledge Mind Map Integration
+
+1. **Unified Tag Storage & Hydration**:
+   - Writer documents persist tags in `documents.tags_json`, while Obsidian notes store tags in YAML frontmatter (`tags:`) and inline `#tags`.
+   - `documentService.hydrateDocumentTags` backfills `tags` from Markdown frontmatter/`#tags` for legacy or imported documents, while `obsidianSync.attachNoteTags` attaches extracted tags to every note returned by `searchNotes` and `getNoteById`.
+2. **Live Tag Editing**:
+   - Editing tags in **Document Writer** updates `documents.tags_json` via `PATCH /api/documents/:id` and writes YAML `tags:` frontmatter on Obsidian export.
+   - Editing tags in **Obsidian Notes** (`PATCH /api/obsidian/notes/:id/tags`) updates the `.md` file on disk (removing empty `tags:` frontmatter when cleared), updates `obsidian_notes`, and syncs `tags_json` on any linked Writer document.
+3. **Mind Map Indexing (Sync-Optional)**:
+   - `mindmapService.js` merges `obsidian_notes` and non-deleted `documents` (deduplicating synced files by `obsidian_rel_path`), so unsynced Writer documents and their tags appear in the Global, Tag-Centered, and Query-Centered force graphs.
+
+---
+
+### Process 5: Hybrid Search & Ask Email / Archive Q&A
+
+1. **Dual Retrieval (`hybridSearch.js` & `emailService.js`)**:
+   - Queries are evaluated against both **SQLite FTS5** lexical indexes and **cosine similarity** over locally generated vector embeddings (`embeddingService.js`, defaulting to LM Studio embeddings).
+   - Results are fused and ranked before assembling bounded context for the active AI provider.
+2. **Email Sync & Soft-Delete**:
+   - `emailService.js` syncs IMAP mailboxes, extracts text from common attachments into `attachment_text`, indexes `email_messages_fts` and `email_embeddings`, and supports soft-deleting synced messages without affecting the remote mail server.
+
+---
+
+### Process 6: Interactive Hyperlink Hover Summarization
 
 ```mermaid
 sequenceDiagram
@@ -408,7 +512,7 @@ sequenceDiagram
 
 ---
 
-### Process 5: JSON Archive Backup & Cross-Instance Restoration
+### Process 7: JSON Archive Backup & Cross-Instance Restoration
 
 The system provides zero-vendor-lockin data portability through comprehensive JSON export and two-way restoration, allowing complete historical archives to be seamlessly backed up or migrated to new or different instances.
 
@@ -491,44 +595,57 @@ sequenceDiagram
 ```
 /Users/deangardiner/PersonalAIArchive
 ├── server/
-│   ├── config.js          # Central configuration, model defaults, settings masking & limits
-│   ├── db.js              # Versioned SQLite migrations (PRAGMA user_version), indexes, FTS5 triggers
-│   ├── index.js           # Express app, 127.0.0.1 binding, restricted CORS, SSE streaming posts
-│   ├── obsidianSync.js    # Two-way Obsidian Vault sync engine, mtime caching, atomic transactions
-│   ├── providers.js       # Multi-model provider router (Gemini, OpenAI, Ollama, LM Studio)
-│   └── summarizer.js      # Background topic categorization, digest generator & deduplication
+│   ├── config.js            # Central configuration, model defaults, settings masking & limits
+│   ├── db.js                # Versioned SQLite migrations (PRAGMA user_version = 17), indexes, FTS5
+│   ├── documentService.js   # Document Writer CRUD, folders, versions, tags & YAML frontmatter
+│   ├── docxExporter.js      # Native .docx export for Document Writer documents
+│   ├── emailService.js      # IMAP email sync, FTS5/vector search, Ask Email Q&A & soft-delete
+│   ├── embeddingService.js  # Local/cloud vector embedding generation & cosine similarity
+│   ├── folderService.js     # Local directory indexing, FTS5 search & folder Q&A
+│   ├── hybridSearch.js      # Combined FTS5 + vector embedding retrieval
+│   ├── index.js             # Express app, 127.0.0.1 binding, restricted CORS, SSE & REST APIs
+│   ├── mindmapService.js    # Force-graph builder across Obsidian notes, Writer docs, tags & chats
+│   ├── obsidianSync.js      # Two-way Obsidian Vault sync engine, tag sync, mtime & SHA-256 caching
+│   ├── providers.js         # Multi-model provider router (Gemini, Ollama, LM Studio) + vision support
+│   └── summarizer.js        # Background topic categorization, digest generator & deduplication
 │
 ├── client/
 │   ├── src/
-│   │   ├── api.js         # Unified client API wrapper & SSE stream reader (streamPost)
-│   │   ├── App.jsx        # Root application state, view routing, active conversation management
-│   │   ├── index.css      # Custom design tokens, dark mode, animations, source citation cards
-│   │   ├── main.jsx       # React 19 entry point
+│   │   ├── api.js           # Unified client API wrapper & SSE stream reader (streamPost)
+│   │   ├── App.jsx          # Root application state, view routing, active conversation management
+│   │   ├── index.css        # Custom design tokens, dark mode, animations, writer/tag/source styles
+│   │   ├── main.jsx         # React 19 entry point
 │   │   └── components/
-│   │       ├── ArchiveView.jsx       # Chronological conversation timeline & FTS search explorer
-│   │       ├── ChatView.jsx          # Triple-action composer, streaming bubbles, media upload
-│   │       ├── FormattedText.jsx     # Markdown renderer with hyperlink hover summarization pop-ups
-│   │       ├── ObsidianNotesView.jsx # Vault explorer, live sync status, note inspector & insert
-│   │       ├── SettingsModal.jsx     # Provider keys, base URLs, debounced vault path validation
-│   │       ├── Sidebar.jsx           # Conversation thread navigation & view switching
-│   │       └── SummaryView.jsx       # Global Executive Digest, category cards & digest trigger
-│   ├── dist/              # Production build bundle served statically by Express in production
-│   └── vite.config.js     # Dev server proxy configuration (/api, /summaries-files, /media)
+│   │       ├── ArchiveView.jsx        # Chronological conversation timeline & FTS search explorer
+│   │       ├── ChatView.jsx           # Triple-action composer, streaming bubbles, media upload
+│   │       ├── DocumentWriterView.jsx # TipTap 3 editor, folders, tags, AI assistant, versions & DOCX
+│   │       ├── EmailView.jsx          # Synced IMAP inbox, search, attachments, Ask Email & summarize
+│   │       ├── FoldersView.jsx        # Local folder indexer, file inspector & Ask Folder Q&A
+│   │       ├── FormattedText.jsx      # Markdown renderer with hyperlink hover summarization pop-ups
+│   │       ├── MindMapView.jsx        # Interactive force-directed knowledge graph & node inspector
+│   │       ├── ObsidianNotesView.jsx  # Vault explorer, full-width tags bar, sync status & note inspector
+│   │       ├── RestoreModal.jsx       # Backup preview & merge/replace restoration modal
+│   │       ├── SettingsModal.jsx      # Provider keys, URLs, embeddings, vault path & email accounts
+│   │       ├── Sidebar.jsx            # Primary navigation & conversation thread list
+│   │       └── SummaryView.jsx        # Global Executive Digest, category cards & digest trigger
+│   ├── dist/                # Production build bundle served statically by Express in production
+│   └── vite.config.js       # Dev server proxy configuration (/api, /summaries-files, /media)
 │
 ├── electron/
-│   ├── main.js            # Electron main process (lifecycle, window management, embedded Express)
-│   └── preload.js         # Context bridge exposing desktop platform metadata
+│   ├── main.js              # Electron main process (lifecycle, window management, embedded Express)
+│   └── preload.js           # Context bridge exposing desktop platform metadata
 │
 ├── build/
-│   ├── icon.png           # 1024x1024 application icon asset
-│   └── icon.icns          # Multi-resolution native Apple icon format for dock & finder
+│   ├── icon.png             # 1024x1024 application icon asset
+│   └── icon.icns            # Multi-resolution native Apple icon format for dock & finder
 │
-├── dist-electron/         # Standalone desktop packaging output (DMG and .app bundles)
+├── dist-electron/           # Standalone desktop packaging output (DMG, ZIP and .app bundles)
 │
 └── data/
-    ├── archive.db         # SQLite database file (WAL mode, versioned migrations)
-    ├── summaries/         # Local copy of generated Markdown digests (Global_Archive_Digest.md, etc.)
-    └── media/             # Uploaded image attachments repository
+    ├── archive.db           # SQLite database file (WAL mode, 17 versioned migrations)
+    ├── summaries/           # Local copy of generated Markdown digests (Global_Archive_Digest.md, etc.)
+    ├── media/               # Uploaded image attachments repository
+    └── email_attachments/   # Extracted email attachment repository
 ```
 
 ---
@@ -548,7 +665,7 @@ npm run build:client
 # Run Standalone Desktop App in Local Electron Shell
 npm run electron
 
-# Package Native macOS Apple Silicon DMG (Outputs to dist-electron/)
+# Package Native macOS Apple Silicon DMG & ZIP (Outputs to dist-electron/)
 npm run pack:mac
 
 # Package Native macOS Intel DMG (Outputs to dist-electron/)
@@ -557,23 +674,23 @@ npm run pack:mac:intel
 # Rebuild Native C++ Node Addons (better-sqlite3) for Electron
 npm run rebuild:native
 
-# Lint and Validate Client Code
-npx oxlint client/src
+# Lint Client Code
+npm --prefix client run lint
 ```
 
 ---
 
 ### Verified Implementation Checklist
 
-- [x] **Standalone macOS Desktop Application**: Native Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` installers and `.app` bundles via Electron & electron-builder with embedded Express server and automatically rebuilt `better-sqlite3` native binaries.
+- [x] **Standalone macOS Desktop Application**: Native Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` installers and `.app` bundles via Electron & electron-builder with embedded Express server and rebuilt `better-sqlite3` native binaries.
 - [x] **Zero-Terminal Installation**: Standard drag-to-Applications installer with automated routing to `~/Library/Application Support/Personal AI Archive/data/`.
-- [x] **Unified Multi-Mode Posting**: Single composer supporting Standard Posts, Archive AI Analysis, and Google Search AI with live token streaming.
-- [x] **Real-Time Temporal Context**: System prompt and user post headers automatically injected with live ISO timestamps and local calendar dates.
-- [x] **Two-Way Obsidian Vault Sync**: Incremental sync with `mtime` and SHA-256 caching; full-text search across vault notes via `obsidian_notes_fts`.
-- [x] **Multi-Provider AI Routing**: Google Gemini, OpenAI, Ollama, and LM Studio with active health probing and 10-minute model list caching.
+- [x] **Unified Multi-Mode Posting & Multimodal Vision**: Single composer supporting Standard Posts, Archive AI Analysis, and Google Search AI with live token streaming and image attachment support across Gemini, LM Studio (`image_url`), and Ollama (`images`).
+- [x] **Document Writer, Folders, Versions & Tags**: TipTap 3 Markdown/WYSIWYG editor with folder organization, version snapshots/diffs, AI editing assistant, `.docx` export, and document tags synced with Obsidian YAML frontmatter and Mind Map.
+- [x] **Two-Way Obsidian Vault Sync**: Incremental sync with `mtime` and SHA-256 caching, FTS5 search (`obsidian_notes_fts`), and editable full-width tags bar writing directly to vault Markdown files.
+- [x] **Interactive Knowledge Mind Map**: Force-directed graph linking Obsidian notes, Writer documents (including unsynced documents), `#tags`, `[[wikilinks]]`, conversations, and digests.
+- [x] **Local Folders & IMAP Email Archive**: Local directory indexing (`folder_files_fts`), IMAP email sync (`email_messages_fts`, `email_embeddings`), hover-delete, attachment extraction, and hybrid-search Q&A.
+- [x] **Hybrid FTS5 + Vector Search**: Combined lexical and cosine-similarity embedding retrieval for Archive AI Analysis and Ask Email.
+- [x] **Multi-Provider AI Routing**: Google Gemini, Ollama, and LM Studio with active health probing and 10-minute model list caching.
 - [x] **Security Hardening**: Express bound to `127.0.0.1`, restricted CORS origins, and masked API keys (`••••<last4>`) in settings responses.
-- [x] **Database Optimization**: Versioned migrations (`PRAGMA user_version = 3`), B-Tree indexes, external-content FTS5 virtual tables, and automatic synchronization triggers.
-- [x] **AI Summarizer & Topic Classifier**: Deduplicated upserts, private AI enforcement, LM Studio `json_schema` support, and dual SQLite/Markdown persistence.
-- [x] **Google Search AI Grounding**: Real-time web search synthesis with interactive source citation cards.
-- [x] **Interactive Hyperlink Hover Summaries**: On-demand web scraping and AI summaries via link hover tooltips.
+- [x] **Database Optimization**: Versioned migrations (`PRAGMA user_version = 17`), B-Tree indexes, FTS5 virtual tables, and automatic synchronization triggers.
 - [x] **Data Portability**: Dynamic streaming Obsidian Vault (`.zip`) download, complete JSON database backup, and cross-instance restoration modal with safe merge or clean replace strategies.

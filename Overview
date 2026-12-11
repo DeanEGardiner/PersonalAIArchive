@@ -42,12 +42,7 @@ When the categorise function is run subsequent times it will give an option to r
 There will be an option to include archive data in AI queries. This should be selectable by category / summary or full data. 
 The app will integrate Google AI search to import data and information from the web that is not found in the training data. 
 
-Different versions:
-The Personal AI Archive comes in two versions.
-Standard: Free and open source. Available to download on GitHub. Runs on Windows, Mac and Android. With Android the local AI with Ollama or LMStudio will need to be hosted on a local computer. All input, output and storage is text only. 
-Professional: The Pro version includes all Standard version features and the following additional functionality:
-- incorporates Whispr using local IA for voice input and voice audio file transcription
-- allows uploading and archiving of documents, images, audio and video files.
+
 
 2. Community AI Archive
 Overview:

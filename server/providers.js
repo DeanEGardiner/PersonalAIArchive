@@ -15,7 +15,7 @@ class ProviderRouter {
     return new GoogleGenAI({ apiKey: key });
   }
 
-  fileToGenerativePart(filePath, mimeType) {
+  fileToBase64(filePath, mimeType) {
     let fullPath = filePath;
     if (typeof filePath === 'string' && filePath.startsWith('/media/')) {
       fullPath = path.join(MEDIA_DIR, path.basename(filePath));
@@ -28,11 +28,28 @@ class ProviderRouter {
       return null;
     }
 
-    const data = fs.readFileSync(fullPath).toString('base64');
+    let resolvedMime = mimeType;
+    if (!resolvedMime || resolvedMime === 'application/octet-stream') {
+      const ext = path.extname(fullPath).toLowerCase();
+      if (ext === '.png') resolvedMime = 'image/png';
+      else if (ext === '.webp') resolvedMime = 'image/webp';
+      else if (ext === '.gif') resolvedMime = 'image/gif';
+      else resolvedMime = 'image/jpeg';
+    }
+
+    return {
+      data: fs.readFileSync(fullPath).toString('base64'),
+      mimeType: resolvedMime
+    };
+  }
+
+  fileToGenerativePart(filePath, mimeType) {
+    const encoded = this.fileToBase64(filePath, mimeType);
+    if (!encoded) return null;
     return {
       inlineData: {
-        data,
-        mimeType: mimeType || 'image/jpeg'
+        data: encoded.data,
+        mimeType: encoded.mimeType
       }
     };
   }
@@ -265,7 +282,11 @@ class ProviderRouter {
       apiMessages.push({ role: 'system', content: systemPrompt });
     }
     for (const m of messages) {
-      apiMessages.push({ role: m.role, content: m.content });
+      const msg = { role: m.role, content: m.content };
+      if (Array.isArray(m.images) && m.images.length > 0) {
+        msg.images = m.images;
+      }
+      apiMessages.push(msg);
     }
 
     const payload = {
@@ -331,7 +352,11 @@ class ProviderRouter {
       apiMessages.push({ role: 'system', content: systemPrompt });
     }
     for (const m of messages) {
-      apiMessages.push({ role: m.role, content: m.content });
+      const msg = { role: m.role, content: m.content };
+      if (Array.isArray(m.images) && m.images.length > 0) {
+        msg.images = m.images;
+      }
+      apiMessages.push(msg);
     }
 
     const requestOptions = {
@@ -478,9 +503,18 @@ ${userPost}
 
     // Local Ollama
     if (provider === 'ollama') {
-      const messages = [
-        { role: 'user', content: userPromptContent }
-      ];
+      const ollamaImages = [];
+      if (Array.isArray(images) && images.length > 0) {
+        for (const img of images) {
+          if (!img) continue;
+          const encoded = this.fileToBase64(img.file_path || img.filePath || img, img.mime_type || img.mimeType);
+          if (encoded) ollamaImages.push(encoded.data);
+        }
+      }
+      const userMsg = { role: 'user', content: userPromptContent };
+      if (ollamaImages.length > 0) userMsg.images = ollamaImages;
+
+      const messages = [userMsg];
       let actualModel = targetModel;
 
       // Streaming with abort support
@@ -502,8 +536,29 @@ ${userPost}
 
     // Local LM Studio
     if (provider === 'lmstudio') {
+      const lmImageParts = [];
+      if (Array.isArray(images) && images.length > 0) {
+        for (const img of images) {
+          if (!img) continue;
+          const encoded = this.fileToBase64(img.file_path || img.filePath || img, img.mime_type || img.mimeType);
+          if (encoded) {
+            lmImageParts.push({
+              type: 'image_url',
+              image_url: {
+                url: `data:${encoded.mimeType};base64,${encoded.data}`
+              }
+            });
+          }
+        }
+      }
+
       const messages = [
-        { role: 'user', content: userPromptContent }
+        {
+          role: 'user',
+          content: lmImageParts.length > 0
+            ? [{ type: 'text', text: userPromptContent }, ...lmImageParts]
+            : userPromptContent
+        }
       ];
       let actualModel = targetModel;
 
