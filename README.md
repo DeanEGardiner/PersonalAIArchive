@@ -98,4 +98,4 @@ Refer to [`System_Architecture_and_Processes.md`](System_Architecture_and_Proces
 ---
 
 ## 📄 License
-ISC
+[PolyForm Noncommercial License 1.0.0](LICENSE) — free to use, modify, and share for personal, educational, and non-commercial purposes; commercial distribution or sales are not permitted without a separate commercial license.
